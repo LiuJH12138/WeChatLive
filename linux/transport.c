@@ -150,7 +150,10 @@ static void begin_demo(void) {
     Window w=active();
     XWindowAttributes a;
     if (demo || !client_window(w) || !XGetWindowAttributes(d,w,&a)
-        || a.width>605 || a.width<200 || a.height>660) return;
+        || a.map_state!=IsViewable || a.width!=280 || a.height!=380) return;
+    int left,top; Window child;
+    if(!XTranslateCoordinates(d,w,root,0,0,&left,&top,&child)
+       || abs(left-(W-a.width)/2)>3 || abs(top-(H-a.height)/2)>3) return;
     Window r=None,parent=None,*children=NULL;
     unsigned n=0;
     while (XQueryTree(d,w,&r,&parent,&children,&n)) {
@@ -183,7 +186,11 @@ static int inside(Window w,int x,int y,int clicking) {
     if(!client_window(w) || !XGetWindowAttributes(d,w,&a) || a.map_state!=IsViewable ||
        !XTranslateCoordinates(d,root,w,x,y,&u,&v,&child)) return 0;
     if(u<5 || v<5 || u>=a.width-5 || v>=a.height-5) return 0;
-    if (clicking && a.width>605 && v>a.height-65 && u>a.width-210) return 0;
+    // A resized Weixin main window can be as small as 420 x 408.
+    // Keep the bottom-right exclusion at all chat sizes, without
+    // blocking the separate, smaller login prompt.
+    if (clicking && (a.width>605 || (a.width>=420 && a.height>=408))
+        && v>=a.height-65 && u>=a.width-210) return 0;
     return 1;
 }
 static void pointer(int x,int y,int btn,int count) {

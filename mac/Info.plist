@@ -7,10 +7,11 @@
   <key>CFBundleIdentifier</key><string>local.wxwindowkit.live</string>
   <key>CFBundleExecutable</key><string>WeChatLive</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>5</string>
-  <key>CFBundleShortVersionString</key><string>4.1</string>
+  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>4.3</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDownloadsFolderUsageDescription</key><string>把你选中的微信附件保存到下载文件夹里的 WeChatLive 目录。</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSQuitAlwaysKeepsWindows</key><false/>
 </dict>

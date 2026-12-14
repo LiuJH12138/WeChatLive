@@ -208,7 +208,7 @@ enum Pairing {
             report("QR render ok")
             ready=true;lastTick=Date()
             secret=nil;code.image=qr
-            state.stringValue="请用三星手机配对"
+            state.stringValue="请用手机配对"
             guide.stringValue="在 WireGuard 中点 ＋ → 扫描二维码，保存并开启。\n此码含临时密钥，请勿截图或分享。"
             return
         }
@@ -241,7 +241,13 @@ enum Pairing {
         ended=true
         report("exited after \(ticks) updates")
         releasePipe()
-        if offline {NSApp.terminate(nil);return}
+        if offline {
+            // A failed docker run can close stdout before READY; never turn
+            // this into a green test just because NSApplication terminated.
+            guard ready && ticks>=24 && closing else { exit(1) }
+            proc.waitUntilExit()
+            exit(proc.terminationStatus==0 ? 0 : 1)
+        }
         code.isHidden=true
         state.stringValue=reason
         guide.stringValue="请关闭并删除手机的临时 WireGuard 配置。原微信容器保持运行。"
@@ -258,6 +264,7 @@ enum Pairing {
         releasePipe()
         DispatchQueue.main.asyncAfter(deadline:.now()+4){[self] in
             if proc.isRunning {proc.terminate()}
+            if offline {exit(1)}
             NSApp.terminate(nil)
         }
     }

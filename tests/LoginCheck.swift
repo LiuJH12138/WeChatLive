@@ -30,7 +30,7 @@ import Vision
                 exit(icons && login && !error ? 0:1)
             } catch { print("local OCR unavailable"); exit(2) }
         }
-        try session.start(interactive:false)
+        try session.start(interactive:false, launcher:URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent("wxlive"))
         DispatchQueue.main.asyncAfter(deadline:.now()+45) { session.end(); exit(3) }
         dispatchMain()
     }

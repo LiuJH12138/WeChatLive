@@ -1,4 +1,4 @@
 interface:
   display_name: "微信实时视窗"
-  short_description: "在 Mac 上回到微信主界面、查看已读会话、核对草稿或指导手机记录导入"
+  short_description: "在 Mac 上查看微信、核对草稿、导出指定附件或指导手机记录导入"
   default_prompt: "使用 $wechat-live 核对微信实时视窗的连接和模式，只查看当前已打开的会话，不切换、不输入、不发送。"

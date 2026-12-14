@@ -4,18 +4,29 @@ cd "$(dirname "$0")"
 docker=/usr/local/bin/docker
 name=wxwindowkit-live-4
 image=wxwindowkit/live:4.0
-fail() { printf '%s\n' "$1" >&2; exit 1; }
+bridge=/usr/local/bin/wxpipe-4.3
+json=0
+for arg do [ "$arg" != "--json" ] || json=1; done
+fail() {
+    case "$mode:$json" in
+        files:1|export:1)
+            # All launcher errors for these modes are fixed strings.
+            printf '{"files":[],"errors":[{"error":"%s"}]}\n' "$1" ;;
+        *) printf '%s\n' "$1" >&2 ;;
+    esac
+    exit 1
+}
 local_docker() { "$docker" --context desktop-linux "$@"; }
 mode=${1:-view}
 case "$mode" in
-  view|start|stop|status|interactive) ;;
-  *) fail '用法: ./wxlive [view|start|stop|status|interactive]' ;;
+  view|start|stop|status|interactive|files|export|doctor|stream) ;;
+  *) fail '用法: ./wxlive [view|start|stop|status|interactive|files|export|doctor]' ;;
 esac
-[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}')" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
-local_docker info --format '{{.ServerVersion}}' >/dev/null || fail '请先启动 Docker Desktop'
-id=$(local_docker image inspect "$image" --format '{{.Id}}') || fail '请先运行 ./build-linux.sh'
+[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null)" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
+local_docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || fail '请先启动 Docker Desktop'
+id=$(local_docker image inspect "$image" --format '{{.Id}}' 2>/dev/null) || fail '请先运行 ./build-linux.sh'
 inspect() {
-    local_docker container inspect "$name" --format '{{.Image}} {{index .Config.Labels "local.wxwindowkit.live"}} {{.Config.User}} {{.HostConfig.Privileged}} {{len .Mounts}} {{len .HostConfig.PortBindings}} {{.HostConfig.NetworkMode}} {{.State.Status}}'
+    local_docker container inspect "$name" --format '{{.Image}} {{index .Config.Labels "local.wxwindowkit.live"}} {{.Config.User}} {{.HostConfig.Privileged}} {{len .Mounts}} {{len .HostConfig.PortBindings}} {{.HostConfig.NetworkMode}} {{.Id}} {{.State.Status}}'
 }
 if meta=$(inspect 2>/dev/null); then
     case "$meta" in
@@ -23,29 +34,59 @@ if meta=$(inspect 2>/dev/null); then
         *) fail '同名容器与当前版本或隔离设置不符，已停止操作' ;;
     esac
     state=${meta##* }
+    fields=${meta% *}
+    container=${fields##* }
+    case "$container" in ''|*[!0-9a-f]*) fail '容器标识异常' ;; esac
+    [ "${#container}" = 64 ] || fail '容器标识异常'
     case "$mode" in
         status) echo "$state"; exit ;;
-        stop) if [ "$state" = running ]; then local_docker stop "$name"; fi; exit ;;
+        files|export)
+            [ "$state" = running ] || fail '微信容器未运行，未启动或修改容器。'
+            exec /usr/bin/python3 -I -B "$PWD/files/export.py" "$container" "$@" ;;
+        doctor|stream)
+            [ "$state" = running ] || fail "独立桌面未运行，请先确认容器状态。"
+            local_docker exec "$container" test -x "$bridge" || fail '请保留现有容器，运行 ./upgrade-bridge.sh 更新连接程序。'
+            if [ "$mode" = stream ]; then
+                case "${2:-view}" in
+                    view) exec "$docker" --context desktop-linux exec -i "$container" "$bridge" ;;
+                    interactive) exec "$docker" --context desktop-linux exec -i "$container" "$bridge" --interactive ;;
+                    *) fail '无效的连接模式。' ;;
+                esac
+            fi
+            local_docker exec "$container" xdpyinfo >/dev/null || fail '独立桌面不可用。'
+            local_docker exec "$container" /usr/bin/python3 -I -B -c 'import hashlib,json,unicodedata' || fail '附件读取环境不可用。'
+            [ -x /usr/bin/python3 ] && [ -r files/export.py ] && [ -r files/reader.py ] || fail '本机导出组件不完整。'
+            /usr/bin/codesign --verify --strict WeChatLive.app || fail '视窗未构建或签名异常，请运行 ./build.sh。'
+            for component in wxlive files/export.py files/reader.py; do
+                cmp -s "$component" "WeChatLive.app/Contents/Resources/$component" || fail '应用与源码不一致，请重新运行 ./build.sh。'
+            done
+            echo '通过：本机 Docker、容器隔离、独立桌面、4.3 连接程序、导出依赖与应用签名。未检查登录状态或读取附件。'
+            exit ;;
+        stop) if [ "$state" = running ]; then local_docker stop "$container"; fi; exit ;;
     esac
     case "$state" in
         running) ;;
-        exited|created) local_docker start "$name" >/dev/null ;;
+        exited|created) local_docker start "$container" >/dev/null ;;
         *) fail "容器当前状态 $state" ;;
     esac
 else
     case "$mode" in
+        files|export|doctor|stream) fail '未找到正在运行的微信容器。' ;;
         status|stop) echo '未创建'; exit ;;
     esac
-    local_docker run -d --init --name "$name" --label local.wxwindowkit.live=4 \
+    container=$(local_docker run -d --init --name "$name" --label local.wxwindowkit.live=4 \
         --cap-drop ALL --security-opt no-new-privileges --shm-size=512m \
-        --memory=3g --cpus=3 --pids-limit=512 "$image" >/dev/null
+        --memory=3g --cpus=3 --pids-limit=512 "$image")
 fi
 n=0
-until local_docker exec "$name" xdpyinfo >/dev/null 2>&1; do
+until local_docker exec "$container" xdpyinfo >/dev/null 2>&1; do
     n=$((n+1))
     [ "$n" -lt 30 ] || fail '桌面未就绪，请检查 ./wxlive status'
     sleep 0.25
 done
+if [ "$mode" != start ]; then
+    local_docker exec "$container" test -x "$bridge" || fail '请保留现有容器，运行 ./upgrade-bridge.sh 更新连接程序。'
+fi
 case "$mode" in
     start) echo 'display-ready' ;;
     view)

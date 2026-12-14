@@ -30,7 +30,8 @@ RUN --mount=type=bind,source=wechat.deb,target=/tmp/wechat.deb \
     echo 'd5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  /tmp/wechat.deb' | sha256sum -c - && \
     dpkg -i /tmp/wechat.deb && test -x /opt/wechat/wechat
 FROM client
-COPY --from=compile /build/wxpipe /usr/local/bin/wxpipe
+COPY --from=compile /build/wxpipe /usr/local/bin/wxpipe-4.3
+RUN ln -s wxpipe-4.3 /usr/local/bin/wxpipe
 COPY --chmod=0755 launch.sh /usr/local/bin/launch
 ENV DISPLAY=:78 HOME=/home/wechat XDG_RUNTIME_DIR=/tmp/wx-runtime LIBGL_ALWAYS_SOFTWARE=1
 USER 1101:1101

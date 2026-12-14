@@ -45,15 +45,11 @@ final class LocalStream {
     var onFrame: ((Packet) -> Void)?
     var onClose: (() -> Void)?
 
-    func start(interactive: Bool) throws {
-        process.executableURL = URL(fileURLWithPath:"/usr/local/bin/docker")
-        // An in-place upgrade leaves the original 4.0 executable intact.
-        let selectBridge = """
-        if [ -x /usr/local/bin/wxpipe-4.1 ]; then exec /usr/local/bin/wxpipe-4.1 "$@"; fi
-        exec /usr/local/bin/wxpipe "$@"
-        """
-        process.arguments = ["--context","desktop-linux","exec","-i","wxwindowkit-live-4",
-                             "/bin/sh","-ec",selectBridge,"wxpipe"] + (interactive ? ["--interactive"] : [])
+    func start(interactive: Bool, launcher: URL? = nil) throws {
+        // Revalidate the local context and pin the inspected container ID
+        // on each connection, including opening the .app directly and resume.
+        process.executableURL = launcher ?? Bundle.main.resourceURL?.appendingPathComponent("wxlive")
+        process.arguments = ["stream", interactive ? "interactive" : "view"]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

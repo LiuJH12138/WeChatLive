@@ -2,6 +2,28 @@ import AppKit
 
 @main struct Tests {
     static func main() {
+        var page = PageSelection()
+        page.reset(query:"明细",count:3)
+        page.toggle(1)
+        assert(page.checked == IndexSet(integer:1))
+        page.toggleAll()
+        assert(page.checked == IndexSet(integersIn:0..<3))
+        page.toggleAll()
+        assert(page.checked.isEmpty)
+        page.toggle(1)
+        page.searchEdited("月报")
+        page.toggleAll()
+        assert(page.checked.isEmpty && page.needsSearch)
+        page.reset(query:"明细",count:2)
+        page.toggle(2)
+        assert(page.checked.isEmpty)
+        page.toggleAll()
+        page.remove(0)
+        assert(page.checked == IndexSet(integer:1))
+        page.reset(query:"明细",count:1)
+        assert(page.checked.isEmpty)
+        print("PASS  page selection, changed query and partial retry")
+
         let wide = NSRect(x:0,y:0,width:920,height:368)
         let tall = NSRect(x:0,y:0,width:560,height:768)
         for box in [wide,tall] {

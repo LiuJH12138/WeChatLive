@@ -5,8 +5,7 @@ import os, select, statistics, struct, subprocess, time, zlib
 BASE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if subprocess.check_output([BASE+"/wxlive", "status"], text=True).strip() != "running":
     raise SystemExit("start the isolated desktop first")
-process = subprocess.Popen(["/usr/local/bin/docker", "--context", "desktop-linux",
-    "exec", "-i", "wxwindowkit-live-4", "/usr/local/bin/wxpipe"],
+process = subprocess.Popen([BASE+"/wxlive", "stream", "view"],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 deadline = time.monotonic()+20
 
@@ -32,7 +31,7 @@ def frame():
 
 try:
     seq,ack,flags,prev,t0=frame()
-    assert seq==1 and flags==1
+    assert seq==1 and flags&1 and not flags&2
     pings=[]
     for i in range(1,11):
         start=time.monotonic()

@@ -11,6 +11,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var returning: (id:UInt32, start:TimeInterval)?
     private let pause = NSButton(title:"暂停",target:nil,action:nil)
     private let test = NSButton(title:"测试流畅度",target:nil,action:nil)
+    private var filePanel: FilePanel?
     private let draft = NSTextField()
     private var window: NSWindow!
     private var stream: LocalStream?
@@ -59,7 +60,14 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         home.target = self; home.action = #selector(showMain)
         home.toolTip = "将微信主窗口置前，保留导入页和其他窗口。"
         let header = NSStackView(views:[title,live,spacer,metrics])
-        if interactive { header.addArrangedSubview(home) }
+        if interactive {
+            let files = NSButton(title:"文件导出",target:self,action:#selector(showFiles))
+            files.toolTip = "将选中的微信附件复制到下载文件夹中的 WeChatLive 目录"
+            header.addArrangedSubview(files)
+            header.addArrangedSubview(home)
+        }
+        metrics.lineBreakMode = .byTruncatingTail
+        metrics.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         header.addArrangedSubview(test)
         header.addArrangedSubview(pause)
         header.spacing = 14
@@ -127,7 +135,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.home.isEnabled = self.interactive && self.returning == nil &&
                                   self.trial == nil && self.pendingTrial == nil
         }
-        session.onClose = { [weak self] in self?.disconnect("连接断开，请通过 wxlive 启动") }
+        session.onClose = { [weak self] in self?.disconnect("连接断开，请运行 ./wxlive doctor") }
         do { try session.start(interactive:interactive) }
         catch { disconnect("未能启动 Docker 客户端") }
     }
@@ -156,6 +164,12 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
               pendingTrial == nil, trial == nil else { return }
         command(body)
     }
+    @objc private func showFiles() {
+        guard interactive, window.attachedSheet == nil else { return }
+        let panel = FilePanel()
+        filePanel = panel
+        panel.present(in:window)
+    }
     @objc private func showMain() {
         guard interactive, let frame = surface.frameData, now-lastRead < 1.6,
               returning == nil, pendingTrial == nil, trial == nil else { return }
@@ -175,7 +189,11 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func toggle() {
         if stream == nil { connect() } else { disconnect("画面已暂停") }
     }
-    @objc private func sleeping() { disconnect("画面已暂停") }
+    @objc private func sleeping() {
+        filePanel?.dismiss()
+        filePanel = nil
+        disconnect("画面已暂停")
+    }
     @objc private func runTest() {
         guard stream != nil, returning == nil, trial == nil, pendingTrial == nil else { return }
         home.isEnabled = false
@@ -221,7 +239,7 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func tick() {
         guard stream != nil else { return }
         let t = now
-        if t-lastRead>5 { disconnect("未收到画面"); return }
+        if t-lastRead > (surface.frameData == nil ? 30 : 5) { disconnect("未收到画面"); return }
         if let request = returning, t-request.start > 2.5 {
             returning = nil
             metrics.stringValue = "切换超时，请核对画面"
