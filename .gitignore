@@ -32,3 +32,9 @@ screenshots/
 captures/
 backups/
 验收记录.md
+# Never publish local tunnel profiles or generated pairing artifacts.
+/transfer/*.conf
+/transfer/*.mobileconfig
+/transfer/bridge
+/transfer/*.svg
+/transfer/*.txt

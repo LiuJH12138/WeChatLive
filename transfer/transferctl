@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+docker=/usr/local/bin/docker
+name=wxwindowkit-transfer-temp
+app=WXTransfer.app
+fail(){ printf '%s\n' "$1" >&2; exit 1; }
+engine(){ "$docker" --context desktop-linux "$@"; }
+[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}')" = "unix://$HOME/.docker/run/docker.sock" ] || fail "只支持本机 Docker Desktop。"
+mode=${1:-check}
+image=$(engine image inspect wxwindowkit/transfer:local --format '{{.Id}}')
+case "$mode" in
+stop)
+    if entry=$(engine container inspect "$name" --format '{{.Image}} {{index .Config.Labels "local.wxwindowkit.transfer"}} {{.Id}}' 2>/dev/null); then
+        case "$entry" in
+            "$image 1 "*) engine stop --time 4 "${entry##* }" >/dev/null ;;
+            *) fail "名称冲突，未操作。" ;;
+        esac
+    fi
+    engine info --format '{{.ServerVersion}}' >/dev/null
+    if engine container inspect "$name" >/dev/null 2>&1; then fail '正在关闭，请复查。'; fi
+    echo '临时迁移容器已停止。'
+    exit ;;
+check|start) ;;
+*) fail '用法 ./transferctl [check|start|stop]' ;;
+esac
+[ -x ../wxlive ] || fail "请保留仓库根目录的 wxlive 和 transfer 子目录。"
+[ -x /usr/local/bin/qrencode ] || fail "请先安装 qrencode，详见 transfer/README.md。"
+[ -x "$app/Contents/MacOS/WXTransfer" ] || fail "请先运行 ./build-mac.sh。"
+[ "$(../wxlive status)" = running ] || fail "微信容器未在运行。"
+if engine container inspect "$name" >/dev/null 2>&1; then fail '已有迁移实例，不重复启动。'; fi
+[ "$(engine container inspect wxwindowkit-live-4 --format '{{.HostConfig.NetworkMode}} {{len .NetworkSettings.Networks}}')" = 'bridge 1' ] || fail '微信容器网络与预期不符。'
+target=$(engine container inspect wxwindowkit-live-4 --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}')
+device=$(networksetup -listallhardwareports | awk '/Hardware Port: (Wi-Fi|AirPort)/{getline;print $2;exit}')
+[ -n "$device" ] || fail '未找到 Wi-Fi。'
+host=$(ipconfig getifaddr "$device") || fail '先让 Mac 和手机连接同一可信 Wi-Fi。'
+is_private(){
+    printf '%s\n' "$1" | awk -F. 'NF==4 && ($1==10 || ($1==192 && $2==168) || ($1==172 && $2>=16 && $2<=31)){ok=1} END {exit !ok}'
+}
+is_private "$host" && is_private "$target" || fail "仅支持私有地址。"
+[ "$host" != "$target" ] && [ "$host" != "10.213.46.2" ] && [ "$target" != "10.213.46.2" ] || fail '网络地址冲突。'
+codesign --verify --strict "$app"
+if [ "$mode" = check ]; then
+    "$app/Contents/MacOS/WXTransfer" --check
+    echo "已就绪。未启动转发。"
+    exit
+fi
+exec /usr/bin/open -n "$PWD/$app" --args --pair "$host" "$target" "$image"
