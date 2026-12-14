@@ -1,0 +1,31 @@
+#!/bin/sh
+# Side-by-side upgrade for an existing 4.0 desktop. Do not retag the
+# client's image, replace its original executable or stop the container.
+set -eu
+cd "$(dirname "$0")"
+engine() { /usr/local/bin/docker --context desktop-linux "$@"; }
+fail() { echo "$1" >&2; exit 1; }
+name=wxwindowkit-live-4
+dest=/usr/local/bin/wxpipe-4.1
+[ "$(./wxlive status)" = running ] || fail "请先确认现有微信桌面正在运行。"
+id=$(engine inspect --type container -f '{{.Id}}' "$name")
+dir=$(mktemp -d "${TMPDIR:-/private/tmp}/wx-bridge.XXXXXXXX")
+trap 'rm -f "$dir/wxpipe"; rmdir "$dir"' EXIT
+engine build --platform linux/amd64 --target bridge --output "type=local,dest=$dir" linux
+test -s "$dir/wxpipe"
+chmod 755 "$dir/wxpipe"
+digest=$(shasum -a 256 "$dir/wxpipe" | awk '{print $1}')
+matches() {
+    engine exec "$id" test -x "$1" &&
+    [ "$(engine exec "$id" sha256sum "$1" | awk '{print $1}')" = "$digest" ]
+}
+[ "$(./wxlive status)" = running ] &&
+[ "$(engine inspect --type container -f '{{.Id}}' "$name")" = "$id" ] || fail "微信桌面已变化，停止更新。"
+if engine exec "$id" test -e "$dest"; then
+    matches "$dest" || fail "发现不同版本的同名程序，已保留原文件。"
+elif ! matches /usr/local/bin/wxpipe; then
+    engine exec "$id" test ! -L "$dest" || fail "目标路径异常。"
+    engine cp "$dir/wxpipe" "$id:$dest"
+    matches "$dest" || fail "程序校验失败。请保留原视窗和容器。"
+fi
+echo "视窗连接程序已校验。请使用新版 Mac 视窗重新连接。"

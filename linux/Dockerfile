@@ -23,6 +23,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 FROM sdk AS compile
 COPY transport.c /build/transport.c
 RUN gcc -O3 -Wall -Wextra -Werror /build/transport.c -o /build/wxpipe -lX11 -lXext -lXtst -ljpeg
+FROM scratch AS bridge
+COPY --from=compile /build/wxpipe /wxpipe
 FROM desktop AS client
 RUN --mount=type=bind,source=wechat.deb,target=/tmp/wechat.deb \
     echo 'd5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  /tmp/wechat.deb' | sha256sum -c - && \

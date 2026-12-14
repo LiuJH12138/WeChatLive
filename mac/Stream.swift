@@ -5,6 +5,9 @@ struct Packet {
     let image: CGImage
     let seq, ack, flags: UInt32
     var moved: Bool { flags & 2 != 0 }
+    var supportsHome: Bool { flags & 4 != 0 }
+    var mainActivated: Bool { flags & 8 != 0 }
+    var mainUnavailable: Bool { flags & 16 != 0 }
     var changed: Bool { flags & 1 != 0 }
 
     static func read(from file: FileHandle) -> Packet? {
@@ -44,7 +47,13 @@ final class LocalStream {
 
     func start(interactive: Bool) throws {
         process.executableURL = URL(fileURLWithPath:"/usr/local/bin/docker")
-        process.arguments = ["--context","desktop-linux","exec","-i","wxwindowkit-live-4","/usr/local/bin/wxpipe"] + (interactive ? ["--interactive"] : [])
+        // An in-place upgrade leaves the original 4.0 executable intact.
+        let selectBridge = """
+        if [ -x /usr/local/bin/wxpipe-4.1 ]; then exec /usr/local/bin/wxpipe-4.1 "$@"; fi
+        exec /usr/local/bin/wxpipe "$@"
+        """
+        process.arguments = ["--context","desktop-linux","exec","-i","wxwindowkit-live-4",
+                             "/bin/sh","-ec",selectBridge,"wxpipe"] + (interactive ? ["--interactive"] : [])
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

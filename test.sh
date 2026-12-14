@@ -30,6 +30,12 @@ case "${1:-unit}" in
         Xvfb :78 -nolisten tcp -screen 0 1120x736x24 -noreset &
         i=0; until xdpyinfo >/dev/null 2>&1; do i=$((i+1)); [ "$i" -lt 30 ]; sleep 0.1; done
         /tmp/check
+        dbus-run-session -- openbox --sm-disable --startup "touch /tmp/wm-ready" >/dev/null 2>&1 &
+        i=0
+        until [ -e /tmp/wm-ready ]; do
+          i=$((i+1)); [ "$i" -lt 50 ]; sleep 0.1
+        done
+        TEST_OPENBOX=1 /tmp/check
       ' <tests/offline.c ;;
   *) exit 2 ;;
 esac

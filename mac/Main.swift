@@ -7,6 +7,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let title = NSTextField(labelWithString:"独立桌面")
     private let live = NSTextField(labelWithString:"正在连接…")
     private let metrics = NSTextField(labelWithString:"")
+    private let home = NSButton(title:"回到微信",target:nil,action:nil)
+    private var returning: (id:UInt32, start:TimeInterval)?
     private let pause = NSButton(title:"暂停",target:nil,action:nil)
     private let test = NSButton(title:"测试流畅度",target:nil,action:nil)
     private let draft = NSTextField()
@@ -54,7 +56,12 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         test.toolTip = "水平移动登录窗口约 6 秒，测量实际绘制的变化帧。不会点击或输入。"
         pause.target = self; pause.action = #selector(toggle)
         let spacer = NSView()
-        let header = NSStackView(views:[title,live,spacer,metrics,test,pause])
+        home.target = self; home.action = #selector(showMain)
+        home.toolTip = "将微信主窗口置前，保留导入页和其他窗口。"
+        let header = NSStackView(views:[title,live,spacer,metrics])
+        if interactive { header.addArrangedSubview(home) }
+        header.addArrangedSubview(test)
+        header.addArrangedSubview(pause)
         header.spacing = 14
         header.alignment = .centerY
         for v in [header,surface] {
@@ -107,10 +114,18 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         changes = 0; seq = 0
         pause.title = "暂停"
         test.isEnabled = false
+        home.isEnabled = false
         session.onFrame = { [weak self] frame in
             guard let self = self else { return }
             self.lastRead = self.now
             self.surface.frameData = frame
+            if let request = self.returning, request.id == frame.ack,
+               frame.mainActivated || frame.mainUnavailable {
+                self.returning = nil
+                self.metrics.stringValue = frame.mainActivated ? "已回到微信" : "未能置前，请检查弹窗"
+            }
+            self.home.isEnabled = self.interactive && self.returning == nil &&
+                                  self.trial == nil && self.pendingTrial == nil
         }
         session.onClose = { [weak self] in self?.disconnect("连接断开，请通过 wxlive 启动") }
         do { try session.start(interactive:interactive) }
@@ -119,6 +134,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func disconnect(_ reason:String) {
         stream?.end()
         stream = nil
+        returning = nil
+        home.isEnabled = false
         surface.frameData = nil
         trial = nil; pendingTrial = nil; ping = nil
         rtt.removeAll()
@@ -130,13 +147,26 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @discardableResult
     private func command(_ body:String) -> UInt32 {
         id &+= 1
+        if id == 0 { id = 1 }
         stream?.write("\(id) \(body)")
         return id
     }
     private func sendInput(_ body:String) {
-        guard interactive, surface.frameData != nil, now-lastRead<1.6,
+        guard interactive, returning == nil, surface.frameData != nil, now-lastRead<1.6,
               pendingTrial == nil, trial == nil else { return }
         command(body)
+    }
+    @objc private func showMain() {
+        guard interactive, let frame = surface.frameData, now-lastRead < 1.6,
+              returning == nil, pendingTrial == nil, trial == nil else { return }
+        guard frame.supportsHome else {
+            metrics.stringValue = "请运行 ./upgrade-bridge.sh"
+            return
+        }
+        home.isEnabled = false
+        test.isEnabled = false
+        metrics.stringValue = "正在切换…"
+        returning = (command("H"),now)
     }
     @objc private func insertDraft() {
         guard let line = Mapping.draft(draft.stringValue) else { NSSound.beep(); return }
@@ -147,7 +177,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func sleeping() { disconnect("画面已暂停") }
     @objc private func runTest() {
-        guard stream != nil, trial == nil, pendingTrial == nil else { return }
+        guard stream != nil, returning == nil, trial == nil, pendingTrial == nil else { return }
+        home.isEnabled = false
         test.isEnabled = false
         rtt.removeAll()
         metrics.stringValue = "正在测量…"
@@ -191,6 +222,10 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard stream != nil else { return }
         let t = now
         if t-lastRead>5 { disconnect("未收到画面"); return }
+        if let request = returning, t-request.start > 2.5 {
+            returning = nil
+            metrics.stringValue = "切换超时，请核对画面"
+        }
         if let start = pendingTrial, t-start>2 {
             pendingTrial = nil; ping = nil
             metrics.stringValue = "仅可在居中的登录小窗测试"
@@ -199,7 +234,9 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if surface.frameData != nil {
             let fps = Int((Double(changes)/max(0.01,t-lastTick)).rounded())
             live.stringValue = changes==0 ? "已连接 · 静止" : "已连接 · \(fps) 帧/秒"
-            if trial == nil && pendingTrial == nil { test.isEnabled = true }
+            let ready = trial == nil && pendingTrial == nil && returning == nil
+            test.isEnabled = ready
+            home.isEnabled = interactive && ready && t-lastRead < 1.6
         }
         changes = 0; lastTick = t
     }

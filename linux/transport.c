@@ -65,6 +65,85 @@ static int client_window(Window w) {
     if (hint.res_name) XFree(hint.res_name);
     return ok;
 }
+// The embedded browser is not a chat client. Only its title-bar close
+// control is clickable, never page content, scrolling or clipboard input.
+static int browser_close(Window w,int x,int y) {
+    if(!w) return 0;
+    XClassHint hint={0};
+    if(!XGetClassHint(d,w,&hint)) return 0;
+    int browser=hint.res_class && hint.res_name &&
+        !strcmp(hint.res_class,"WeChatAppEx") && !strcmp(hint.res_name,"com.tencent.wechatappex");
+    if(hint.res_class) XFree(hint.res_class);
+    if(hint.res_name) XFree(hint.res_name);
+    XWindowAttributes a; Window child; int u,v;
+    return browser && XGetWindowAttributes(d,w,&a) && a.map_state==IsViewable &&
+        a.width>=440 && a.height>=560 && XTranslateCoordinates(d,root,w,x,y,&u,&v,&child) &&
+        u>=a.width-43 && u<a.width-10 && v>=11 && v<32;
+}
+
+static int is_main(Window w) {
+    Window parent; XWindowAttributes a; XTextProperty title={0};
+    if(!client_window(w) || XGetTransientForHint(d,w,&parent) ||
+       !XGetWindowAttributes(d,w,&a) || a.width<420 || a.height<408) return 0;
+    if(!XGetTextProperty(d,w,&title,XInternAtom(d,"_NET_WM_NAME",False)) &&
+       !XGetWMName(d,w,&title)) return 0;
+    const char *name=(const char*)title.value;
+    int match=title.format==8 && name && strlen(name)==title.nitems &&
+        (!strcmp(name,"Weixin") || !strcmp(name,"WeChat") || !strcmp(name,"微信"));
+    if(title.value) XFree(title.value);
+    return match;
+}
+
+// Ask the window manager to restore/raise one unambiguous main window.
+// Never close a dialog, generate keystrokes, or guess a chat coordinate.
+static Window request_main(void) {
+    Atom type; int format; unsigned long n,after; unsigned char *data=NULL;
+    Window target=None;
+    if(XGetWindowProperty(d,root,XInternAtom(d,"_NET_CLIENT_LIST",False),
+        0,256,False,XA_WINDOW,&type,&format,&n,&after,&data)==Success &&
+        type==XA_WINDOW && format==32 && !after) {
+        Window *list=(Window*)data;
+        for(unsigned long i=0;i<n;i++) {
+            if(!is_main(list[i])) continue;
+            if(target) {target=None; break;}
+            target=list[i];
+        }
+    }
+    if(data) XFree(data);
+    if(!target) return None;
+    XEvent e={0};
+    e.xclient.type=ClientMessage;
+    e.xclient.display=d;
+    e.xclient.window=target;
+    e.xclient.message_type=XInternAtom(d,"_NET_ACTIVE_WINDOW",False);
+    e.xclient.format=32;
+    e.xclient.data.l[0]=2; // pager request explicitly initiated by the user
+    e.xclient.data.l[1]=CurrentTime;
+    if(!XSendEvent(d,root,False,SubstructureRedirectMask|SubstructureNotifyMask,&e)) return None;
+    XFlush(d);
+    return target;
+}
+
+static Window requested;
+static uint64_t deadline;
+static uint32_t request_id, home_flags;
+static void check_main(void) {
+    if(!request_id) return;
+    if(requested && active()==requested) home_flags=8;
+    else if(!requested || micros()>=deadline) home_flags=16;
+    else return;
+    event_id=request_id;
+    request_id=0;
+}
+
+// A transient window can disappear while the window list is inspected.
+static int (*previous_error)(Display *,XErrorEvent *);
+static int x_error(Display *display,XErrorEvent *e) {
+    if(e->error_code==BadWindow) return 0;
+    return previous_error(display,e);
+}
+
+
 // Optional local benchmark: move the small, active login window, without
 // buttons or keyboard events. It measures movement, not new chat content.
 static void begin_demo(void) {
@@ -147,13 +226,24 @@ static void command(char *s) {
     if (sscanf(s,"%u %n",&eid,&end)!=1 || !end || !s[end]) return;
     s+=end;
     if(!strcmp(s,"Q")) {stopping=1;return;}
+    if(request_id) return;
+    if(interactive && !demo && eid && !strcmp(s,"H")) {
+        requested=request_main();
+        request_id=eid; home_flags=0;
+        deadline=micros()+1000000;
+        return;
+    }
     if(!strcmp(s,"B")) {begin_demo();event_id=eid;return;}
     if(!strcmp(s,"P")) {event_id=eid;return;}
     if(!interactive || demo || strlen(s)<3 || s[1]!=' ') return;
     if(s[0]=='T') {insert_text(s+2);event_id=eid;return;}
     if(sscanf(s+2,"%d %d %d",&x,&y,&z)!=3 || x<0 || y<0 || x>=W || y>=H) return;
     if(s[0]=='M') pointer(x,y,0,0);
-    else if(s[0]=='L' && inside(active(),x,y,1)) pointer(x,y,1,1);
+    else if(s[0]=='L') {
+        Window w=active();
+        if(!(inside(w,x,y,1) || browser_close(w,x,y)) || active()!=w) return;
+        pointer(x,y,1,1);
+    }
     else if(s[0]=='W' && z && z>=-5 && z<=5 && inside(active(),x,y,0))
         pointer(x,y,z>0?4:5,abs(z));
     else return;
@@ -206,6 +296,7 @@ int main(int argc,char **argv){
     signal(SIGPIPE,SIG_IGN);
     signal(SIGTERM,on_signal);signal(SIGINT,on_signal);
     if(!(d=XOpenDisplay(":78"))) return 2;
+    previous_error=XSetErrorHandler(x_error);
     root=DefaultRootWindow(d);
     int screen=DefaultScreen(d);
     if(DisplayWidth(d,screen)!=W || DisplayHeight(d,screen)!=H || !XShmQueryExtension(d)) return 3;
@@ -232,11 +323,12 @@ int main(int argc,char **argv){
         next+=1000000/HZ;
         if(next<t)next=t+1000000/HZ;
         advance_demo();
+        check_main();
         if(!XShmGetImage(d,root,im,0,0,AllPlanes)) break;
         int changed=!seq || memcmp(prev,im->data,bytes);
         if(!changed && last_event==event_id && t-last<1000000) continue;
         if(changed) memcpy(prev,im->data,bytes);
-        if(!sendjpeg(im,++seq,(changed?1u:0u)|(demo?2u:0u))) break;
+        if(!sendjpeg(im,++seq,(changed?1u:0u)|(demo?2u:0u)|4u|home_flags)) break;
         last=t;last_event=event_id;
     }
     stop_demo();
