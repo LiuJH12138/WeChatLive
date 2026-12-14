@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="416" viewBox="0 0 1280 416" role="img" aria-labelledby="title description">
+  <title id="title">WeChatLive · 微信实时视窗</title>
+  <desc id="description">An illustrated desktop window with a conversation, a cursor and a green live indicator. All content is fictional.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".5">
+      <stop stop-color="#0c1923"/><stop offset=".56" stop-color="#10262b"/><stop offset="1" stop-color="#104237"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#99f8cb"/><stop offset="1" stop-color="#38dd97"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1" fill="#75d6ae" opacity=".24"/>
+    </pattern>
+    <clipPath id="bounds"><rect width="1280" height="416" rx="24"/></clipPath>
+    <g id="avatar">
+      <rect width="30" height="30" rx="9" fill="currentColor"/>
+      <circle cx="15" cy="11" r="5" fill="white" opacity=".87"/>
+      <path d="M6 25a9 8 0 0 1 18 0z" fill="white" opacity=".87"/>
+    </g>
+  </defs>
+  <g clip-path="url(#bounds)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,sans-serif">
+    <rect width="1280" height="416" fill="url(#sky)"/>
+    <rect x="560" width="720" height="416" fill="url(#dots)"/>
+    <g fill="none" stroke="#64edb8" opacity=".16">
+      <circle cx="991" cy="209" r="256"/><circle cx="991" cy="209" r="322"/><circle cx="991" cy="209" r="390"/>
+    </g>
+    <g transform="translate(70 61)">
+      <rect width="57" height="57" rx="16" fill="url(#green)"/>
+      <path d="M13 18a4 4 0 0 1 4-4h23a4 4 0 0 1 4 4v18a4 4 0 0 1-4 4H29l-8 6v-6h-4a4 4 0 0 1-4-4Z" fill="#0f382e"/>
+      <path d="M18 28h6l3-7 4 12 3-5h5" stroke="#86fac5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <text x="76" y="36" fill="#a8dfca" font-size="18" font-weight="600" letter-spacing="3">MACOS   /   COMPUTER USE</text>
+      <text y="161" x="-4" font-size="87" letter-spacing="-3.6" font-weight="750" fill="#f3faf9">WeChat<tspan fill="#6af0b4">Live</tspan></text>
+      <text y="222" font-size="32" font-weight="550" fill="#e2f3ed" letter-spacing="2">微信实时视窗</text>
+      <path d="M0 266h34" stroke="#5be5a7" stroke-width="3"/>
+      <text x="48" y="272" font-size="19" fill="#adcac2">本地运行　·　实时查看　·　交互草稿</text>
+    </g>
+    <g transform="translate(661 49)">
+      <rect x="4" y="12" width="547" height="318" rx="20" fill="#001e1d" opacity=".36"/>
+      <rect width="547" height="318" rx="18" fill="#f9fbfb"/>
+      <path d="M18 0h511q18 0 18 18v27H0V18Q0 0 18 0" fill="#e9f0ee"/>
+      <circle cx="23" cy="23" r="6" fill="#fa897b"/><circle cx="43" cy="23" r="6" fill="#f6c765"/><circle cx="63" cy="23" r="6" fill="#55c698"/>
+      <circle cx="464" cy="23" r="5" fill="#0eb579"/><text x="478" y="29" font-weight="700" font-size="15" fill="#0c7455" letter-spacing="2">LIVE</text>
+      <rect y="45" width="171" height="255" fill="#eff4f3"/><path fill="#eff4f3" d="M0 299h171v19H18q-18 0-18-19"/>
+      <rect x="14" y="63" width="142" height="24" rx="7" fill="#dfe9e6"/>
+      <circle cx="29" cy="74" r="5" fill="none" stroke="#93afa8" stroke-width="2"/><path d="m33 78 4 4" stroke="#93afa8" stroke-width="2"/>
+      <rect x="10" y="102" width="151" height="51" rx="9" fill="#c3f3df"/>
+      <use href="#avatar" x="20" y="113" color="#21b77f"/>
+      <use href="#avatar" x="20" y="172" color="#80a4d5"/>
+      <use href="#avatar" x="20" y="231" color="#e4ac75"/>
+      <path d="M65 122h54m-54 59h63m-63 59h48" stroke="#71918a" stroke-width="7" stroke-linecap="round"/>
+      <path d="M65 136h76m-76 59h70m-70 59h79" stroke="#aac6bd" stroke-width="5" stroke-linecap="round"/>
+      <text x="194" y="78" font-size="17" font-weight="650" fill="#284c45">文件传输助手</text>
+      <path d="M171 95h376M171 239h376" stroke="#dae6e1"/>
+      <rect x="193" y="114" width="193" height="46" rx="13" fill="#e4eeeb"/>
+      <path d="M211 132h151m-151 11h94" stroke="#a1bcb6" stroke-width="5" stroke-linecap="round"/>
+      <rect x="335" y="177" width="186" height="42" rx="13" fill="url(#green)"/>
+      <path d="M355 198h124" stroke="#3c956d" stroke-width="6" stroke-linecap="round"/>
+      <rect x="193" y="255" width="330" height="45" rx="10" stroke="#c1dcd3" fill="#fff"/>
+      <path d="M210 268v19" stroke="#17a66d" stroke-width="2"/>
+      <g transform="translate(279 200) rotate(-12)">
+        <path d="M0 0v64l17-16 12 26 15-7-12-26h24Z" fill="#122b30" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
+      </g>
+    </g>
+  </g>
+</svg>

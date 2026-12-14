@@ -1,0 +1,211 @@
+import AppKit
+
+@main
+final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let interactive = CommandLine.arguments.contains("--interactive")
+    private let surface = Surface()
+    private let title = NSTextField(labelWithString:"独立桌面")
+    private let live = NSTextField(labelWithString:"正在连接…")
+    private let metrics = NSTextField(labelWithString:"")
+    private let pause = NSButton(title:"暂停",target:nil,action:nil)
+    private let test = NSButton(title:"测试流畅度",target:nil,action:nil)
+    private let draft = NSTextField()
+    private var window: NSWindow!
+    private var stream: LocalStream?
+    private var timer: Timer?
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var lastRead: TimeInterval = 0, lastTick: TimeInterval = 0
+    private var seq: UInt32 = 0, id: UInt32 = 0
+    private var ping: (id:UInt32, start:TimeInterval)?
+    private var rtt: [Double] = []
+    private var changes = 0
+    private var trial: (start:TimeInterval, frames:Int)?
+    private var pendingTrial: TimeInterval?
+
+    static func main() {
+        signal(SIGPIPE,SIG_IGN)
+        let app = NSApplication.shared
+        let delegate = Viewer()
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let size = NSScreen.main?.visibleFrame.size ?? NSSize(width:1200,height:840)
+        let bar:CGFloat = interactive ? 96 : 52
+        let scale = min(1,(size.width-48)/1120,(size.height-78-bar)/736)
+        let rect = NSRect(x:0,y:0,width:1120*scale,height:736*scale+bar)
+        window = NSWindow(contentRect:rect, styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+        window.title = "微信实时视窗"
+        window.delegate = self
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width:720,height:475+bar)
+        window.acceptsMouseMovedEvents = true
+        let view = window.contentView!
+        title.stringValue = interactive ? "●  交互模式" : "●  只读"
+        title.font = .systemFont(ofSize:13,weight:.semibold)
+        title.textColor = interactive ? .systemOrange : .systemGreen
+        metrics.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
+        metrics.textColor = .secondaryLabelColor
+        live.font = .systemFont(ofSize:13,weight:.medium)
+        test.target = self; test.action = #selector(runTest)
+        test.toolTip = "水平移动登录窗口约 6 秒，测量实际绘制的变化帧。不会点击或输入。"
+        pause.target = self; pause.action = #selector(toggle)
+        let spacer = NSView()
+        let header = NSStackView(views:[title,live,spacer,metrics,test,pause])
+        header.spacing = 14
+        header.alignment = .centerY
+        for v in [header,surface] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        surface.setAccessibilityElement(true)
+        surface.setAccessibilityRole(.image)
+        surface.setAccessibilityLabel("Linux 微信独立桌面")
+        surface.drawn = { [weak self] packet in self?.rendered(packet) }
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo:view.leadingAnchor,constant:18),
+            header.trailingAnchor.constraint(equalTo:view.trailingAnchor,constant:-14),
+            header.topAnchor.constraint(equalTo:view.topAnchor),
+            header.heightAnchor.constraint(equalToConstant:52),
+            surface.leadingAnchor.constraint(equalTo:view.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo:view.trailingAnchor),
+            surface.topAnchor.constraint(equalTo:header.bottomAnchor),
+            surface.bottomAnchor.constraint(equalTo:view.bottomAnchor,constant:interactive ? -44 : 0)
+        ])
+        if interactive {
+            surface.event = { [weak self] in self?.sendInput($0) }
+            draft.placeholderString = "先点击微信输入框，再在这里输入单行草稿"
+            draft.setAccessibilityLabel("仅写入草稿")
+            draft.isAutomaticTextCompletionEnabled = false
+            let insert = NSButton(title:"写入草稿",target:self,action:#selector(insertDraft))
+            let row = NSStackView(views:[draft,insert])
+            row.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo:view.leadingAnchor,constant:14),
+                row.trailingAnchor.constraint(equalTo:view.trailingAnchor,constant:-14),
+                row.bottomAnchor.constraint(equalTo:view.bottomAnchor),
+                row.heightAnchor.constraint(equalToConstant:44)
+            ])
+        }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(sleeping),name:NSWorkspace.screensDidSleepNotification,object:nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(sleeping),name:NSWorkspace.sessionDidResignActiveNotification,object:nil)
+        timer = Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.tick() }
+        connect()
+    }
+    private func connect() {
+        let session = LocalStream()
+        stream = session
+        live.stringValue = "正在连接…"
+        lastRead = now; lastTick = now
+        changes = 0; seq = 0
+        pause.title = "暂停"
+        test.isEnabled = false
+        session.onFrame = { [weak self] frame in
+            guard let self = self else { return }
+            self.lastRead = self.now
+            self.surface.frameData = frame
+        }
+        session.onClose = { [weak self] in self?.disconnect("连接断开，请通过 wxlive 启动") }
+        do { try session.start(interactive:interactive) }
+        catch { disconnect("未能启动 Docker 客户端") }
+    }
+    private func disconnect(_ reason:String) {
+        stream?.end()
+        stream = nil
+        surface.frameData = nil
+        trial = nil; pendingTrial = nil; ping = nil
+        rtt.removeAll()
+        live.stringValue = reason
+        pause.title = "继续"
+        test.isEnabled = false
+        metrics.stringValue = ""
+    }
+    @discardableResult
+    private func command(_ body:String) -> UInt32 {
+        id &+= 1
+        stream?.write("\(id) \(body)")
+        return id
+    }
+    private func sendInput(_ body:String) {
+        guard interactive, surface.frameData != nil, now-lastRead<1.6,
+              pendingTrial == nil, trial == nil else { return }
+        command(body)
+    }
+    @objc private func insertDraft() {
+        guard let line = Mapping.draft(draft.stringValue) else { NSSound.beep(); return }
+        sendInput(line)
+    }
+    @objc private func toggle() {
+        if stream == nil { connect() } else { disconnect("画面已暂停") }
+    }
+    @objc private func sleeping() { disconnect("画面已暂停") }
+    @objc private func runTest() {
+        guard stream != nil, trial == nil, pendingTrial == nil else { return }
+        test.isEnabled = false
+        rtt.removeAll()
+        metrics.stringValue = "正在测量…"
+        pendingTrial = now
+        ping = (command("B"),now)
+    }
+    private func rendered(_ p:Packet) {
+        guard p.seq != seq else { return }
+        seq = p.seq
+        let t = now
+        if let sent = ping, p.ack == sent.id {
+            rtt.append(1000*(t-sent.start))
+            ping = nil
+        }
+        if p.changed { changes += 1 }
+        if p.moved && pendingTrial != nil {
+            pendingTrial = nil
+            trial = (t,0)
+        }
+        if var active = trial {
+            if p.moved {
+                if p.changed { active.frames += 1 }
+                trial = active
+                if ping == nil && (rtt.isEmpty || t-active.start > Double(rtt.count)*0.25) {
+                    ping = (command("P"),t)
+                }
+            } else {
+                let elapsed = max(0.001,t-active.start)
+                let latency = rtt.isEmpty ? "—" : String(format:"%.0f",rtt.sorted()[rtt.count/2])
+                metrics.stringValue = String(format:"实绘 %.1f 帧/秒 · %d 帧 · 往返 %@ ms",Double(active.frames)/elapsed,active.frames,latency)
+                trial = nil; ping = nil
+                test.isEnabled = true
+            }
+        }
+        if seq == 1 {
+            live.stringValue = "已连接"
+            test.isEnabled = true
+        }
+    }
+    private func tick() {
+        guard stream != nil else { return }
+        let t = now
+        if t-lastRead>5 { disconnect("未收到画面"); return }
+        if let start = pendingTrial, t-start>2 {
+            pendingTrial = nil; ping = nil
+            metrics.stringValue = "仅可在居中的登录小窗测试"
+            test.isEnabled = true
+        }
+        if surface.frameData != nil {
+            let fps = Int((Double(changes)/max(0.01,t-lastTick)).rounded())
+            live.stringValue = changes==0 ? "已连接 · 静止" : "已连接 · \(fps) 帧/秒"
+            if trial == nil && pendingTrial == nil { test.isEnabled = true }
+        }
+        changes = 0; lastTick = t
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        stream?.end()
+    }
+}

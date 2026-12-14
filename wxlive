@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+docker=/usr/local/bin/docker
+name=wxwindowkit-live-4
+image=wxwindowkit/live:4.0
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+local_docker() { "$docker" --context desktop-linux "$@"; }
+mode=${1:-view}
+case "$mode" in
+  view|start|stop|status|interactive) ;;
+  *) fail '用法: ./wxlive [view|start|stop|status|interactive]' ;;
+esac
+[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}')" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
+local_docker info --format '{{.ServerVersion}}' >/dev/null || fail '请先启动 Docker Desktop'
+id=$(local_docker image inspect "$image" --format '{{.Id}}') || fail '请先运行 ./build-linux.sh'
+inspect() {
+    local_docker container inspect "$name" --format '{{.Image}} {{index .Config.Labels "local.wxwindowkit.live"}} {{.Config.User}} {{.HostConfig.Privileged}} {{len .Mounts}} {{len .HostConfig.PortBindings}} {{.HostConfig.NetworkMode}} {{.State.Status}}'
+}
+if meta=$(inspect 2>/dev/null); then
+    case "$meta" in
+        "$id 4 1101:1101 false 0 0 default "*|"$id 4 1101:1101 false 0 0 bridge "*) ;;
+        *) fail '同名容器与当前版本或隔离设置不符，已停止操作' ;;
+    esac
+    state=${meta##* }
+    case "$mode" in
+        status) echo "$state"; exit ;;
+        stop) if [ "$state" = running ]; then local_docker stop "$name"; fi; exit ;;
+    esac
+    case "$state" in
+        running) ;;
+        exited|created) local_docker start "$name" >/dev/null ;;
+        *) fail "容器当前状态 $state" ;;
+    esac
+else
+    case "$mode" in
+        status|stop) echo '未创建'; exit ;;
+    esac
+    local_docker run -d --init --name "$name" --label local.wxwindowkit.live=4 \
+        --cap-drop ALL --security-opt no-new-privileges --shm-size=512m \
+        --memory=3g --cpus=3 --pids-limit=512 "$image" >/dev/null
+fi
+n=0
+until local_docker exec "$name" xdpyinfo >/dev/null 2>&1; do
+    n=$((n+1))
+    [ "$n" -lt 30 ] || fail '桌面未就绪，请检查 ./wxlive status'
+    sleep 0.25
+done
+case "$mode" in
+    start) echo 'display-ready' ;;
+    view)
+        if /usr/bin/pgrep -x WeChatLive >/dev/null; then fail '已有实时视窗，当前模式保持不变。请先关闭原视窗，再打开只读视窗。'; fi
+        exec /usr/bin/open "$PWD/WeChatLive.app" ;;
+    interactive)
+        if /usr/bin/pgrep -x WeChatLive >/dev/null; then fail '请先关闭已打开的实时视窗'; fi
+        exec /usr/bin/open "$PWD/WeChatLive.app" --args --interactive ;;
+esac
