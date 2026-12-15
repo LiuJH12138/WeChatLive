@@ -28,6 +28,9 @@ const phone = "10.213.46.2"
 const mtu = 1280
 const wirePort = 51820
 
+var idleTimeout = 5 * time.Minute
+var closeTimeout = 10 * time.Second
+
 func validTarget(s string) (netip.Addr, error) {
 	addr, err := netip.ParseAddr(s)
 	if err != nil || !addr.Is4() || !addr.IsPrivate() || addr.String() == phone {
@@ -103,23 +106,53 @@ func (c *counters) pipe(client net.Conn, dst netip.AddrPort) {
 		return
 	}
 	defer server.Close()
+	if tc, ok := server.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
 	c.opened.Add(1)
 	c.active.Add(1)
 	defer c.active.Add(-1)
+	var lastActivity atomic.Int64
+	var closing atomic.Bool
+	lastActivity.Store(time.Now().UnixNano())
 	done := make(chan struct{}, 2)
 	copyStream := func(out, in net.Conn) {
 		defer func() { done <- struct{}{} }()
 		buf := make([]byte, 64*1024)
 		for {
+			step := idleTimeout / 2
+			if step > 5*time.Second {
+				step = 5 * time.Second
+			}
+			if step < 20*time.Millisecond {
+				step = 20 * time.Millisecond
+			}
+			if !closing.Load() {
+				_ = in.SetReadDeadline(time.Now().Add(step))
+			}
 			n, err := in.Read(buf)
 			if n > 0 {
+				now := time.Now()
+				lastActivity.Store(now.UnixNano())
+				if !closing.Load() {
+					_ = out.SetWriteDeadline(now.Add(idleTimeout))
+				}
 				sent, e := out.Write(buf[:n])
 				c.bytes.Add(int64(sent))
+				if sent > 0 {
+					lastActivity.Store(time.Now().UnixNano())
+				}
 				if e != nil || sent != n {
 					break
 				}
 			}
 			if err != nil {
+				if ne, ok := err.(net.Error); ok && ne.Timeout() && !closing.Load() {
+					if time.Since(time.Unix(0, lastActivity.Load())) < idleTimeout {
+						continue
+					}
+				}
 				break
 			}
 		}
@@ -130,9 +163,13 @@ func (c *counters) pipe(client net.Conn, dst netip.AddrPort) {
 	go copyStream(server, client)
 	go copyStream(client, server)
 	<-done
+	closing.Store(true)
+	limit := time.Now().Add(closeTimeout)
+	_ = client.SetDeadline(limit)
+	_ = server.SetDeadline(limit)
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(closeTimeout):
 	}
 }
 
@@ -185,7 +222,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	peer, err := publicKey(string(line[:len(line)-1]))
+	peer, err := publicKey(strings.TrimRight(string(line), "\r\n"))
 	if err != nil {
 		return err
 	}

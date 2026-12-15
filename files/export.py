@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 
 HERE = Path(__file__).resolve().parent
@@ -20,10 +21,86 @@ DOCKER = ["/usr/local/bin/docker", "--context", "desktop-linux"]
 READER = (HERE / "reader.py").read_text(encoding="utf-8")
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 STALE = "文件已变化或传输中断，未保存，请刷新后重试。"
+LIST_TIMEOUT = 30
+EXPORT_IDLE_TIMEOUT = 60
 
 
 class Failure(Exception):
     pass
+
+
+class _IdleStream:
+    """Single lightweight watchdog refreshed on real bytes read from the pipe."""
+    def __init__(self, raw, timeout, on_timeout):
+        self._fd = raw.fileno()
+        self._buf = bytearray()
+        self._eof = False
+        self._timeout = timeout
+        self._on_timeout = on_timeout
+        self._last = time.monotonic()
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+
+    def _watch(self):
+        while not self._done.is_set():
+            remaining = self._last + self._timeout - time.monotonic()
+            if remaining <= 0:
+                self._on_timeout()
+                return
+            self._done.wait(min(remaining, 0.25))
+
+    def close(self):
+        self._done.set()
+        self._thread.join(timeout=1.0)
+
+    def _fill(self, size=65536):
+        while True:
+            try:
+                chunk = os.read(self._fd, size)
+                break
+            except InterruptedError:
+                continue
+        if chunk:
+            self._last = time.monotonic()
+            self._buf.extend(chunk)
+            return True
+        self._eof = True
+        return False
+
+    def read(self, size):
+        if size <= 0:
+            return b""
+        while len(self._buf) < size and not self._eof:
+            if not self._fill(min(65536, size - len(self._buf))):
+                break
+        take = min(size, len(self._buf))
+        data = bytes(self._buf[:take])
+        del self._buf[:take]
+        return data
+
+    def readline(self, limit):
+        while True:
+            idx = self._buf.find(b"\n", 0, limit)
+            if idx != -1:
+                end = idx + 1
+                data = bytes(self._buf[:end])
+                del self._buf[:end]
+                return data
+            if len(self._buf) >= limit or self._eof:
+                take = min(limit, len(self._buf))
+                data = bytes(self._buf[:take])
+                del self._buf[:take]
+                return data
+            if not self._fill(min(65536, limit - len(self._buf))):
+                continue
+
+    def has_extra(self):
+        if self._buf:
+            return True
+        if self._eof:
+            return False
+        return self._fill(1)
 
 
 @contextmanager
@@ -31,17 +108,17 @@ def request(container, payload):
     # Keep both names and file bytes out of shell commands and process arguments.
     command = DOCKER + ["exec", "-i", container, "/usr/bin/python3", "-I", "-B", "-c", READER]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as proc:
-        timer = threading.Timer(300 if "ids" in payload else 30, proc.kill)
-        timer.start()
+                          stderr=subprocess.DEVNULL, bufsize=0) as proc:
+        timeout = EXPORT_IDLE_TIMEOUT if "ids" in payload else LIST_TIMEOUT
+        stream = _IdleStream(proc.stdout, timeout, proc.kill)
         try:
             proc.stdin.write(json.dumps(payload).encode())
             proc.stdin.close()
-            yield proc.stdout
-            if proc.stdout.read(1) or proc.wait() != 0:
+            yield stream
+            if stream.has_extra() or proc.wait() != 0:
                 raise Failure(STALE)
         finally:
-            timer.cancel()
+            stream.close()
             if proc.poll() is None:
                 proc.kill()
 
@@ -178,6 +255,20 @@ class Arguments(argparse.ArgumentParser):
         super().error(message)
 
 
+def format_modified(row):
+    if "mtime" not in row:
+        return True
+    raw = row.pop("mtime")
+    try:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise TypeError("invalid mtime")
+        row["modified"] = datetime.datetime.fromtimestamp(raw).astimezone().isoformat()
+        return True
+    except (OSError, OverflowError, ValueError, TypeError):
+        row["modified"] = ""
+        return False
+
+
 def main():
     parser = Arguments(prog="./wxlive")
     commands = parser.add_subparsers(dest="action", required=True)
@@ -193,7 +284,7 @@ def main():
     exporting.add_argument("ids", nargs="+")
     for sub in (listing, exporting):
         sub.add_argument("--json", action="store_true")
-    if not re.fullmatch("[0-9a-f]{64}", sys.argv[1]):
+    if len(sys.argv) < 2 or not re.fullmatch("[0-9a-f]{64}", sys.argv[1]):
         parser.error("请从 ./wxlive 启动。")
     args = parser.parse_args(sys.argv[2:])
     if args.action == "files" and (not 1 <= args.limit <= 200 or args.offset < 0):
@@ -202,10 +293,13 @@ def main():
         result = execute(sys.argv[1], args)
     except Failure as exc:
         result = {"files": [], "errors": [{"error": str(exc)}]}
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         result = {"files": [], "errors": [{"error": "读取失败，请检查独立微信连接。"}]}
     for row in result["files"]:
-        row["modified"] = datetime.datetime.fromtimestamp(row.pop("mtime")).astimezone().isoformat()
+        if not format_modified(row):
+            result.setdefault("errors", []).append(
+                {"id": row.get("id", ""), "error": "文件修改时间异常，已省略显示。"}
+            )
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     else:

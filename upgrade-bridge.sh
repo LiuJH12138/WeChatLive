@@ -3,11 +3,16 @@
 # client's image, replace its original executable or stop the container.
 set -eu
 cd "$(dirname "$0")"
-engine() { /usr/local/bin/docker --context desktop-linux "$@"; }
+docker=/usr/local/bin/docker
+engine() { "$docker" --context desktop-linux "$@"; }
 fail() { echo "$1" >&2; exit 1; }
 name=wxwindowkit-live-4
-dest=/usr/local/bin/wxpipe-4.3
-[ "$(./wxlive status)" = running ] || fail "请先确认现有微信桌面正在运行。"
+dest=/usr/local/bin/wxpipe-4.4.1
+[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null)" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
+server=$(engine version --format '{{.Server.Version}}' 2>/dev/null) || fail '请先启动 Docker Desktop'
+[ -n "${server#"${server%%[![:space:]]*}"}" ] && [ "$server" != '<no value>' ] || fail '请先启动 Docker Desktop'
+status=$(./wxlive status) || exit 1
+[ "$status" = running ] || fail "请先确认现有微信桌面正在运行。"
 id=$(engine inspect --type container -f '{{.Id}}' "$name")
 dir=$(mktemp -d "${TMPDIR:-/private/tmp}/wx-bridge.XXXXXXXX")
 trap 'rm -f "$dir/wxpipe"; rmdir "$dir"' EXIT

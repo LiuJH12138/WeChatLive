@@ -2,7 +2,10 @@
 set -eu
 cd "$(dirname "$0")"
 docker=/usr/local/bin/docker
-[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}')" = "unix://$HOME/.docker/run/docker.sock" ] || exit 1
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+[ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null)" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
+server=$("$docker" --context desktop-linux version --format '{{.Server.Version}}' 2>/dev/null) || fail '请先启动 Docker Desktop'
+[ -n "${server#"${server%%[![:space:]]*}"}" ] && [ "$server" != '<no value>' ] || fail '请先启动 Docker Desktop'
 if "$docker" --context desktop-linux container inspect wxwindowkit-live-4 >/dev/null 2>&1; then
   echo '已有独立桌面。请保留现有容器与镜像，使用新名称构建升级版。' >&2
   exit 1

@@ -7,27 +7,49 @@ private struct Attachment: Decodable {
     let path: String?
 }
 
-private struct FileReply: Decodable {
+struct FileReply: Decodable {
     struct Issue: Decodable { let error: String }
-    let files: [Attachment]
+    fileprivate let files: [Attachment]
     let total: Int?
     let errors: [Issue]?
 
-    static func run(_ args: [String]) throws -> FileReply {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = Bundle.main.resourceURL!.appendingPathComponent("wxlive")
-        process.arguments = args + ["--json"]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
-        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
+    static func run(_ args: [String], process: LocalProcess, launcher: URL? = nil,
+                    timeout: TimeInterval = 45) throws -> FileReply {
+        guard let url = launcher ?? Bundle.main.resourceURL?.appendingPathComponent("wxlive") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        try process.start(url, arguments:args + ["--json"])
+        let stateLock = NSLock()
+        var timedOut = false
+        let watchdog = DispatchWorkItem {
+            stateLock.lock()
+            timedOut = true
+            stateLock.unlock()
+            process.stop()
+        }
+        if timeout > 0 {
+            DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now() + timeout, execute:watchdog)
+        }
+        defer {
+            watchdog.cancel()
+            process.stop()
+        }
+        let data = (try? process.reader.readToEnd()) ?? Data()
+        let status = process.waitForExit()
+        watchdog.cancel()
+        let expired = stateLock.withLock { timedOut }
+        guard !expired else { throw CocoaError(.fileReadUnknown) }
+        guard let status = status else { throw CocoaError(.fileReadUnknown) }
         let reply = try JSONDecoder().decode(FileReply.self, from:data)
-        guard process.terminationStatus == 0 || reply.errors?.isEmpty == false else {
+        guard status == 0 || reply.errors?.isEmpty == false else {
             throw CocoaError(.fileReadUnknown)
         }
         return reply
+    }
+
+    func listMessage(offset: Int) -> String {
+        guard files.isEmpty else { return "" }
+        return offset > 0 ? "本页没有附件，请返回上一页或重新查找" : "未找到匹配的附件，请先在微信里下载"
     }
 }
 
@@ -57,6 +79,7 @@ struct PageSelection {
         checked = checked.count == count ? IndexSet() : IndexSet(integersIn:0..<count)
     }
     mutating func remove(_ index: Int) { checked.remove(index) }
+    mutating func clear() { checked.removeAll() }
 }
 
 final class FilePanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
@@ -79,7 +102,9 @@ final class FilePanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSS
     private var checked: IndexSet { selection.checked }
     private let selectPage = NSButton(title:"全选本页",target:nil,action:nil)
     private var exported: [URL] = []
-    private var busy = false
+    private var task: LocalProcess?
+    private var exportingTask = false
+    private var busy: Bool { task != nil }
     private var keyword = ""
     private var message = ""
 
@@ -148,8 +173,30 @@ final class FilePanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSS
         panel.makeFirstResponder(query)
         load(offset:0)
     }
-    func dismiss() { panel.sheetParent?.endSheet(panel) }
-    @objc private func close() { if !busy { dismiss() } }
+    func dismiss() {
+        let pending = task
+        task = nil
+        exportingTask = false
+        pending?.stop()
+        indicator.stopAnimation(nil)
+        panel.sheetParent?.endSheet(panel)
+    }
+    deinit { task?.stop() }
+    @objc private func close() {
+        guard let pending = task else { dismiss(); return }
+        let wasExporting = exportingTask
+        task = nil
+        exportingTask = false
+        pending.stop()
+        if wasExporting {
+            selection.clear()
+            message = "已取消导出，部分文件可能已保存到下载 / WeChatLive，重试前请先核对下载目录"
+            table.reloadData()
+        } else {
+            message = "已取消查找"
+        }
+        update()
+    }
     @objc private func search() { load(offset:0) }
     @objc private func back() { load(offset:max(0,offset-pageSize)) }
     @objc private func forward() { load(offset:offset+pageSize) }
@@ -180,7 +227,7 @@ final class FilePanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSS
         next.isEnabled = !busy && !selection.needsSearch && offset+pageSize < total
         save.isEnabled = !busy && !checked.isEmpty
         save.title = checked.isEmpty ? "导出所选" : "导出 \(checked.count) 个文件"
-        done.isEnabled = !busy
+        done.title = busy ? "取消" : "完成"
         reveal.isHidden = exported.isEmpty
         if busy { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
         info.stringValue = message.isEmpty ? "\(offset+1)–\(offset+rows.count) / \(total)　下载 / WeChatLive" : message
@@ -203,15 +250,19 @@ final class FilePanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSS
         run(["export"] + checked.map { rows[$0].id }, exporting:true)
     }
     private func run(_ args:[String], exporting:Bool) {
-        busy = true
+        let process = LocalProcess()
+        task = process
+        exportingTask = exporting
         exported = []
         message = exporting ? "正在导出并校验…" : "正在查找已下载的附件…"
         update()
+        let timeout: TimeInterval = exporting ? 1800 : 45
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
-            let reply = try? FileReply.run(args)
+            let reply = try? FileReply.run(args, process:process, timeout:timeout)
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.busy = false
+                guard let self = self, self.task === process else { return }
+                self.task = nil
+                self.exportingTask = false
                 self.received(reply, exporting:exporting)
                 self.update()
             }
@@ -231,7 +282,7 @@ final class FilePanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSS
             rows = reply.files
             selection.reset(query:keyword,count:rows.count)
             total = reply.total ?? 0
-            message = rows.isEmpty ? "未找到匹配的附件，请先在微信里下载" : ""
+            message = reply.listMessage(offset:offset)
         }
         if let issue = reply.errors?.first {
             message = (exported.isEmpty ? "" : "已导出 \(exported.count) 个，部分失败。") + issue.error

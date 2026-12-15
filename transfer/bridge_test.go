@@ -116,3 +116,106 @@ func TestLocalTunnel(t *testing.T) {
 		t.Fatal("failed connection not reported")
 	}
 }
+
+func TestIdleAndHalfCloseTimeout(t *testing.T) {
+	oldIdle, oldClose := idleTimeout, closeTimeout
+	idleTimeout = 200 * time.Millisecond
+	closeTimeout = 120 * time.Millisecond
+	defer func() {
+		idleTimeout = oldIdle
+		closeTimeout = oldClose
+	}()
+
+	srv, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			conn, e := srv.Accept()
+			if e != nil {
+				return
+			}
+			accepted <- conn
+		}
+	}()
+	dst := srv.Addr().(*net.TCPAddr).AddrPort()
+
+	// 1. Completely stalled connection must terminate on idleTimeout and free active count.
+	c := new(counters)
+	a, b := net.Pipe()
+	defer a.Close()
+	done := make(chan struct{})
+	go func() {
+		c.pipe(b, dst)
+		close(done)
+	}()
+	peer1 := <-accepted
+	defer peer1.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle connection did not time out")
+	}
+	if c.opened.Load() != 1 || c.active.Load() != 0 {
+		t.Fatalf("unexpected counters after idle timeout: opened=%d active=%d", c.opened.Load(), c.active.Load())
+	}
+
+	// 2. Half-closed client with silent peer must exit on closeTimeout rather than blocking.
+	a2, b2 := net.Pipe()
+	done2 := make(chan struct{})
+	go func() {
+		c.pipe(b2, dst)
+		close(done2)
+	}()
+	peer2 := <-accepted
+	defer peer2.Close()
+	_, _ = a2.Write([]byte("hello"))
+	_ = a2.Close()
+	select {
+	case <-done2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("half-closed connection did not finish within closeTimeout")
+	}
+	if c.opened.Load() != 2 || c.active.Load() != 0 {
+		t.Fatalf("unexpected counters after half-close: opened=%d active=%d", c.opened.Load(), c.active.Load())
+	}
+
+	// 3. Sustained one-way transfer past idleTimeout must NOT be aborted by silent reverse reads.
+	a3, b3 := net.Pipe()
+	done3 := make(chan struct{})
+	go func() {
+		c.pipe(b3, dst)
+		close(done3)
+	}()
+	peer3 := <-accepted
+	defer peer3.Close()
+	chunks := 12
+	chunk := bytes.Repeat([]byte("U"), 1024)
+	received := make(chan []byte, 1)
+	go func() {
+		data, _ := io.ReadAll(peer3)
+		received <- data
+	}()
+	for i := 0; i < chunks; i++ {
+		if _, err := a3.Write(chunk); err != nil {
+			t.Fatalf("one-way write failed at chunk %d: %v", i, err)
+		}
+		time.Sleep(45 * time.Millisecond) // 12 * 45ms = 540ms > idleTimeout (200ms)
+	}
+	_ = a3.Close()
+	select {
+	case <-done3:
+	case <-time.After(2 * time.Second):
+		t.Fatal("one-way connection did not finish after client close")
+	}
+	got := <-received
+	if len(got) != chunks*len(chunk) {
+		t.Fatalf("one-way transfer truncated: got %d want %d", len(got), chunks*len(chunk))
+	}
+	if c.opened.Load() != 3 || c.active.Load() != 0 {
+		t.Fatalf("unexpected counters after one-way transfer: opened=%d active=%d", c.opened.Load(), c.active.Load())
+	}
+}

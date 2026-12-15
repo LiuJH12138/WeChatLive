@@ -28,5 +28,8 @@ with TemporaryDirectory() as folder:
         assert rc == 42, rc
         if original.read_bytes()!=b"previous signed bundle" or len(list((app/"Contents").iterdir()))!=1:
             failed.append(relative)
+        build_dir = app.parent / ".build"
+        if build_dir.exists() and list(build_dir.iterdir()):
+            failed.append(f"{relative}:stale-staging")
     assert not failed, f"failed compiler changed {failed}"
-print("PASS  both installed apps survive a failed rebuild")
+print("PASS  both installed apps survive a failed rebuild and clean up failed staging")

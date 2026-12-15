@@ -62,6 +62,16 @@ def reprpath(path):
 
 def exercise(target, container):
     launcher = fixture(target, container)
+    from urllib.parse import unquote, urlsplit
+    source = target / "mock 中文 #.csv"
+    source.write_bytes(DATA)
+    receipt = subprocess.run([launcher,"stage"], input=json.dumps([str(source)]),
+                             text=True,capture_output=True,timeout=90,check=True)
+    remote = unquote(urlsplit(json.loads(receipt.stdout)["uris"][0]).path)
+    assert remote.startswith("/home/wechat/Downloads/WeChatLive/") and remote.endswith("/"+source.name)
+    assert docker("exec",container,"sha256sum",remote).split()[0]==hashlib.sha256(DATA).hexdigest()
+    print("PASS  upload via launcher, actual container readback and UTF-8 URI",flush=True)
+
     def run(*args, ok=True):
         p = subprocess.run([launcher, *args, "--json"], capture_output=True, text=True, timeout=75)
         assert (p.returncode == 0) == ok, (args, p.returncode, p.stderr, p.stdout)

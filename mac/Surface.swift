@@ -21,6 +21,13 @@ enum Mapping {
 final class Surface: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    var marked = ""
+    var markedSelection = NSRange(location:0,length:0)
+    var compositionPoint = NSPoint(x:30,y:40)
+    var discarding = false
+    var focusedByClick = false
+    var picked: (([URL])->Void)?
+    var warning: ((String)->Void)?
     var event: ((String)->Void)?
     var drawn: ((Packet)->Void)?
     private var hoverTime: TimeInterval = 0
@@ -40,6 +47,7 @@ final class Surface: NSView {
         guard let packet = frameData else { return }
         let image = NSImage(cgImage:packet.image,size:NSSize(width:1120,height:736))
         image.draw(in:Mapping.area(bounds),from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
+        paintComposition()
         drawn?(packet)
     }
     private func forward(_ action:String,_ e:NSEvent,_ amount:Int=0) {
@@ -48,7 +56,13 @@ final class Surface: NSView {
     }
     override func mouseDown(with e:NSEvent) {
         guard e.clickCount==1 else { return }
+        guard event != nil, frameData != nil,
+              Mapping.point(convert(e.locationInWindow,from:nil),bounds) != nil else { return }
+        resetEditing()
         window?.makeFirstResponder(self)
+        focusedByClick = true
+        compositionPoint = convert(e.locationInWindow,from:nil)
+        inputContext?.invalidateCharacterCoordinates()
         forward("L",e)
     }
     override func mouseMoved(with e:NSEvent) {
@@ -66,6 +80,48 @@ final class Surface: NSView {
             forward("W",e,n)
         }
     }
-    // No key events (including Return) are ever relayed.
-    override func keyDown(with e:NSEvent) {}
+    override func keyDown(with e:NSEvent) {
+        guard event != nil, frameData != nil, focusedByClick else { return }
+        if hasMarkedText() { interpretKeyEvents([e]); return }
+        let flags = e.modifierFlags
+        guard !flags.contains(.command), !flags.contains(.control) else { return }
+        let shift = flags.contains(.shift)
+        if e.keyCode == 36 || e.keyCode == 76 {
+            guard !e.isARepeat else { return }
+            if shift { sendText("\n") } else { event?("R enter") }
+        } else if let key = Input.editing(e.keyCode,shift:shift) {
+            event?(key)
+        } else if e.keyCode != 48 { interpretKeyEvents([e]) }
+    }
+    override func doCommand(by selector:Selector) {
+        // AppKit commands from an input method (especially Return) do not
+        // trigger a second action after committing a candidate.
+    }
+    override func performKeyEquivalent(with e:NSEvent) -> Bool {
+        guard window?.firstResponder === self, event != nil, frameData != nil,
+              e.modifierFlags.intersection([.command,.shift,.option,.control]) == .command else {
+            return super.performKeyEquivalent(with:e)
+        }
+        if !focusedByClick || hasMarkedText() { return false }
+        switch e.charactersIgnoringModifiers?.lowercased() {
+        case "v": pasteMac()
+        case "a": event?("K select")
+        case "z": event?("K undo")
+        case "u": picked?([])
+        default: return super.performKeyEquivalent(with:e)
+        }
+        return true
+    }
+    override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation {
+        guard event != nil, frameData != nil, sender.draggingSourceOperationMask.contains(.copy),
+              !acceptFiles(sender.draggingPasteboard).isEmpty else { return [] }
+        return .copy
+    }
+    override func performDragOperation(_ sender:NSDraggingInfo) -> Bool {
+        let files = acceptFiles(sender.draggingPasteboard)
+        guard event != nil, frameData != nil, !files.isEmpty else { return false }
+        window?.makeFirstResponder(self)
+        picked?(files)
+        return true
+    }
 }

@@ -181,8 +181,102 @@ static void with_openbox(Window root) {
     int status; assert(waitpid(child,&status,0)==child && status==0);
 }
 
+static void native_input(int mode) {
+    int fds[2];assert(pipe(fds)==0);
+    pid_t child=fork();assert(child>=0);
+    if(!child){
+        dup2(fds[0],0); close(fds[0]);close(fds[1]);
+        if(!freopen("/dev/null","wb",stdout))_exit(2);
+        execl("/build/wxpipe","wxpipe",mode==2?"--personal":mode?"--interactive":NULL,(char*)NULL);
+        _exit(2);
+    }
+    close(fds[0]);
+    settle();
+    int in=fds[1];
+    dprintf(in,"1 K back\n2 L 125 111 0\n3 U 41\n4 K back\n5 R enter\n6 L 850 590 0\n");
+    if(mode==1)dprintf(in,"7 L 125 111 0\n8 R once\n9 J 850 590 0\n");
+    if(!mode)dprintf(in,"7 R once\n8 J 850 590 0\n");
+    settle();
+    int enter=0,back=0,letter=0,corner=0;
+    while(XPending(display)){
+        XEvent e; XNextEvent(display,&e);
+        if(e.type==ButtonPress && e.xbutton.x>700)corner++;
+        if(e.type!=KeyPress)continue;
+        KeySym key=XLookupKeysym(&e.xkey,0);
+        if(key==XK_Return)enter++;
+        else if(key==XK_BackSpace)back++;
+        else if(key==XK_a && (e.xkey.state&ShiftMask))letter++;
+        else assert(key==XK_Shift_L);
+    }
+    printf("native mode=%d letter=%d delete=%d enter=%d corner=%d\n",mode,letter,back,enter,corner);
+    assert(enter==(mode!=0) && letter==(mode!=0) && back==(mode!=0) && corner==(mode!=0));
+    const char *values[]={"测试\n下一行","file:///home/wechat/Downloads/WeChatLive/1234567890abcdef1234567890abcdef/test%20a.csv\r\n"};
+    for(int j=0;j<2;j++){
+        char line[512];
+        int n=snprintf(line,sizeof line,"10 L 125 111 0\n11 %c ",j?'F':'U');
+        for(const unsigned char *p=(unsigned char*)values[j];*p;p++)n+=snprintf(line+n,sizeof line-n,"%02x",*p);
+        dprintf(in,"%s\n",line);
+        settle();
+        int paste=0;
+        while(XPending(display)){
+            XEvent e;XNextEvent(display,&e);
+            if(e.type!=KeyPress)continue;
+            KeySym key=XLookupKeysym(&e.xkey,0);
+            assert(key==XK_Control_L || key==XK_v);
+            if(key==XK_v && (e.xkey.state&ControlMask))paste++;
+        }
+        assert(paste==(mode!=0));
+        if(mode){
+            FILE *f=popen(j?"xclip -selection clipboard -out -target text/uri-list":"xclip -selection clipboard -out -target UTF8_STRING","r");
+            char data[512]={0};
+            assert(f && fread(data,1,sizeof data,f)==strlen(values[j]) && !strcmp(data,values[j]));
+            assert(pclose(f)==0);
+        }
+    }
+    dprintf(in,"12 Q\n");close(in);
+    int status;
+    assert(waitpid(child,&status,0)==child && !status);
+    printf("PASS mode %d multiline, no Return on paste, file URI list\n",mode);
+}
+
+static void occlusion_guard(Window root) {
+    // Another visible window sits above active mock at (100..260, 100..220).
+    // Clicks on the occluded point must be blocked; unobstructed clicks pass.
+    Window occluder=XCreateSimpleWindow(display,root,100,100,160,120,0,0,0x333333);
+    XSelectInput(display,occluder,ButtonPressMask);
+    XMapRaised(display,occluder);
+    XSync(display,True);
+    int in[2]; assert(pipe(in)==0);
+    pid_t child=fork(); assert(child>=0);
+    if(!child){
+        dup2(in[0],0); close(in[0]); close(in[1]);
+        if(!freopen("/dev/null","wb",stdout)) _exit(2);
+        execl("/build/wxpipe","wxpipe","--interactive",(char*)NULL);
+        _exit(2);
+    }
+    close(in[0]);
+    settle();
+    dprintf(in[1],"1 L 150 150 0\n2 L 320 150 0\n");
+    settle(); settle();
+    int hit_mock=0, hit_occluder=0;
+    while(XPending(display)){
+        XEvent e; XNextEvent(display,&e);
+        if(e.type==ButtonPress){
+            if(e.xbutton.window==mock && e.xbutton.x==300 && e.xbutton.y==130) hit_mock++;
+            else if(e.xbutton.window==occluder) hit_occluder++;
+            else assert(0);
+        }
+    }
+    dprintf(in[1],"3 Q\n"); close(in[1]);
+    int status; assert(waitpid(child,&status,0)==child && status==0);
+    XDestroyWindow(display,occluder);
+    XSync(display,True);
+    printf("PASS occlusion guard: mock=%d occluder=%d\n",hit_mock,hit_occluder);
+    assert(hit_mock==1 && hit_occluder==0);
+}
+
 int main(void){
-    alarm(25);
+    alarm(45);
     display=XOpenDisplay(":78");
     assert(display);
     Window root=DefaultRootWindow(display);
@@ -202,6 +296,8 @@ int main(void){
     setbuf(stdout,NULL);
     check(0);
     check(1);
+    occlusion_guard(root);
+    for(int i=0;i<3;i++)native_input(i);
     XStoreName(display,mock,"Weixin");
     navigation(0,1,0);
     navigation(1,1,0);

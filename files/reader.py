@@ -58,13 +58,13 @@ def candidates(root):
                                     continue
                                 try:
                                     st = os.stat(name, dir_fd=folder, follow_symlinks=False)
-                                except FileNotFoundError:
+                                except (FileNotFoundError, PermissionError):
                                     continue
                                 if eligible(st):
                                     yield account, month, folder, name, st
-                    except (FileNotFoundError, NotADirectoryError):
+                    except (FileNotFoundError, NotADirectoryError, PermissionError):
                         continue
-        except (FileNotFoundError, NotADirectoryError):
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
             continue
 
 
@@ -75,13 +75,25 @@ def header(data):
 
 def stream(folder, account, month, item):
     name = item["name"]
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-    with os.fdopen(fd, "rb") as source:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError:
+        return header({"error": "文件刚写入或已变化，请稍后刷新。"})
+    try:
+        source = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with source:
         def unchanged(st):
             return eligible(st) and identifier(account, month, name, st) == item["id"]
 
-        st = os.fstat(fd)
-        if not unchanged(st) or time.time_ns() - st.st_ctime_ns < 2_000_000_000:
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            return header({"error": "文件刚写入或已变化，请稍后刷新。"})
+        age = time.time_ns() - st.st_ctime_ns
+        if not unchanged(st) or 0 <= age < 2_000_000_000:
             return header({"error": "文件刚写入或已变化，请稍后刷新。"})
         header(item)
         digest = hashlib.sha256()

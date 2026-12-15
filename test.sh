@@ -10,10 +10,11 @@ case "${1:-unit}" in
   transfer) sh tests/transfer.sh ;;
   files) /usr/bin/python3 -I -B tests/files.py ;;
   unit)
-    compile mac/Surface.swift mac/Files.swift tests/Markers.swift tests/Checks.swift -o "$folder/checks"
+    compile mac/Surface.swift mac/Native.swift mac/Files.swift tests/Markers.swift tests/Checks.swift -o "$folder/checks"
     "$folder/checks"
     /usr/bin/python3 -I -B tests/build.py
-    /usr/bin/python3 -I -B tests/contracts.py ;;
+    /usr/bin/python3 -I -B tests/contracts.py
+    /usr/bin/python3 -I -B tests/stage.py ;;
   login)
     [ "$(./wxlive status)" = running ]
     /usr/local/bin/docker --context desktop-linux exec wxwindowkit-live-4 sh -ec '
@@ -23,7 +24,7 @@ case "${1:-unit}" in
     compile tests/Markers.swift tests/LoginCheck.swift -o "$folder/logincheck"
     "$folder/logincheck" ;;
   bench)
-    python3 tests/bench.py ;;
+    /usr/bin/python3 -I -B tests/bench.py ;;
   offline)
     docker=/usr/local/bin/docker
     [ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}')" = "unix://$HOME/.docker/run/docker.sock" ]

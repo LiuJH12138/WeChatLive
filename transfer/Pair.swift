@@ -34,6 +34,15 @@ enum Pairing {
         """.utf8)
     }
 
+    static func matchedContainer(inspectOutput:String, image:String, session:String) -> String? {
+        guard !image.isEmpty, !session.isEmpty else {return nil}
+        let parts=inspectOutput.trimmingCharacters(in:.whitespacesAndNewlines).split(separator:" ").map(String.init)
+        guard parts.count==4, parts[0]==image, parts[1]=="1", parts[2]==session else {return nil}
+        let cid=parts[3]
+        guard cid.count==64, cid.unicodeScalars.allSatisfy({($0.value>=48 && $0.value<=57) || ($0.value>=97 && $0.value<=102)}) else {return nil}
+        return cid
+    }
+
     static func qr(_ profile:Data) -> NSImage? {
         let tool=Process(), source=Pipe(), result=Pipe()
         tool.executableURL=URL(fileURLWithPath:"/usr/local/bin/qrencode")
@@ -65,7 +74,10 @@ enum Pairing {
     private let proc=Process()
     private let input=Pipe(),output=Pipe()
     private var secret:Data?
-    private var host="",target=""
+    private var host="",target="",imageID=""
+    private let sessionID=UUID().uuidString.lowercased()
+    private var launched=false,cleaned=false
+    private let cleanupLock=NSLock()
     private let port=Int.random(in:Pairing.portRange)
     private var paired=false,closing=false,ended=false
     private var timer:Timer?
@@ -104,6 +116,13 @@ enum Pairing {
             let key=Data(base64Encoded:String(keyLine.dropFirst("PrivateKey = ".count))),
             let restored=try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation:key),
             restored.publicKey.rawRepresentation==a.publicKey.rawRepresentation else {exit(3)}
+        let img="sha256:"+String(repeating:"a",count:64)
+        let cid=String(repeating:"b",count:64)
+        let sid="11111111-2222-3333-4444-555555555555"
+        guard Pairing.matchedContainer(inspectOutput:"\(img) 1 \(sid) \(cid)\n",image:img,session:sid)==cid,
+              Pairing.matchedContainer(inspectOutput:"\(img) 1 other-session \(cid)\n",image:img,session:sid)==nil,
+              Pairing.matchedContainer(inspectOutput:"sha256:\(String(repeating:"c",count:64)) 1 \(sid) \(cid)\n",image:img,session:sid)==nil,
+              Pairing.matchedContainer(inspectOutput:"\(img) 1 \(sid) short\n",image:img,session:sid)==nil else {exit(4)}
         print("PASS Android configuration, QR rendering, single host route, key pairing, invalid addresses")
     }
 
@@ -155,11 +174,13 @@ enum Pairing {
     }
 
     private func start(_ image:String){
+        imageID=image
         let mobile=Curve25519.KeyAgreement.PrivateKey()
         secret=mobile.rawRepresentation
         proc.executableURL=URL(fileURLWithPath:"/usr/local/bin/docker")
         proc.arguments=["--context","desktop-linux","run","--rm","--pull=never","-i","--init",
             "--name","wxwindowkit-transfer-temp","--label","local.wxwindowkit.transfer=1",
+            "--label","local.wxwindowkit.transfer.session=\(sessionID)",
             "--network","bridge","--publish","\(host):\(port):51820/udp","--log-driver=none",
             "--cap-drop=ALL","--security-opt","no-new-privileges","--read-only","--memory=256m","--cpus=2",
             "--pids-limit=96","--env","GOMAXPROCS=2",image,target]
@@ -172,6 +193,7 @@ enum Pairing {
         proc.standardInput=input;proc.standardOutput=output;proc.standardError=FileHandle.nullDevice
         do {
             try proc.run()
+            launched=true
             lastTick=Date()
             report("started")
             try input.fileHandleForWriting.write(contentsOf:Data((mobile.publicKey.rawRepresentation.base64EncodedString()+"\n").utf8))
@@ -256,18 +278,101 @@ enum Pairing {
         window.setContentSize(NSSize(width:498,height:222))
         if closing {NSApp.terminate(nil)}
     }
+    private func runBounded(_ path:String, _ args:[String], timeout:TimeInterval, capture:Bool=false) -> (Int32, Data)? {
+        final class OutputBox {
+            private let lock=NSLock()
+            private var data=Data()
+            func set(_ value:Data) { lock.lock(); data=value; lock.unlock() }
+            func get() -> Data { lock.lock(); defer { lock.unlock() }; return data }
+        }
+        let cmd=Process()
+        let out=capture ? Pipe() : nil
+        let done=DispatchSemaphore(value:0)
+        cmd.executableURL=URL(fileURLWithPath:path)
+        cmd.arguments=args
+        cmd.standardInput=FileHandle.nullDevice
+        cmd.standardOutput=out ?? FileHandle.nullDevice
+        cmd.standardError=FileHandle.nullDevice
+        let box=OutputBox()
+        let readGroup=DispatchGroup()
+        cmd.terminationHandler={ _ in done.signal() }
+        guard (try? cmd.run()) != nil else {
+            if let pipe=out {
+                try? pipe.fileHandleForWriting.close()
+                try? pipe.fileHandleForReading.close()
+            }
+            return nil
+        }
+        if let pipe=out {
+            try? pipe.fileHandleForWriting.close()
+            readGroup.enter()
+            DispatchQueue.global(qos:.utility).async {
+                let bytes=(try? pipe.fileHandleForReading.readToEnd()) ?? Data()
+                box.set(bytes)
+                try? pipe.fileHandleForReading.close()
+                readGroup.leave()
+            }
+        }
+        if done.wait(timeout:.now()+timeout) == .timedOut {
+            if cmd.isRunning { cmd.terminate() }
+            if let pipe=out { try? pipe.fileHandleForReading.close() }
+            _ = done.wait(timeout:.now()+1)
+            if out != nil { _ = readGroup.wait(timeout:.now()+1) }
+            return nil
+        }
+        if let pipe=out {
+            if readGroup.wait(timeout:.now()+1) == .timedOut {
+                try? pipe.fileHandleForReading.close()
+                _ = readGroup.wait(timeout:.now()+0.5)
+                return nil
+            }
+        }
+        return (cmd.terminationStatus, box.get())
+    }
+    private func stopRelayContainer(){
+        guard !offline, launched, !imageID.isEmpty else {return}
+        cleanupLock.lock()
+        if cleaned { cleanupLock.unlock(); return }
+        cleaned=true
+        cleanupLock.unlock()
+        guard let (status, data) = runBounded("/usr/local/bin/docker",
+            ["--context","desktop-linux","container","inspect","wxwindowkit-transfer-temp",
+             "--format","{{.Image}} {{index .Config.Labels \"local.wxwindowkit.transfer\"}} {{index .Config.Labels \"local.wxwindowkit.transfer.session\"}} {{.Id}}"],
+            timeout:2.5, capture:true), status==0 else {return}
+        let text=String(decoding:data,as:UTF8.self)
+        guard let cid=Pairing.matchedContainer(inspectOutput:text,image:imageID,session:sessionID) else {return}
+        _ = runBounded("/usr/local/bin/docker",["--context","desktop-linux","stop","--time","2",cid],timeout:4.5)
+    }
     @objc private func closeSession(){
         guard !closing else {return}
-        if ended {NSApp.terminate(nil);return}
+        if ended {
+            if !offline && launched {
+                DispatchQueue.global(qos:.userInitiated).async {
+                    self.stopRelayContainer()
+                    DispatchQueue.main.async { NSApp.terminate(nil) }
+                }
+                return
+            }
+            NSApp.terminate(nil);return
+        }
         closing=true
         state.stringValue="正在关闭临时连接…"
         releasePipe()
         DispatchQueue.main.asyncAfter(deadline:.now()+4){[self] in
-            if proc.isRunning {proc.terminate()}
-            if offline {exit(1)}
-            NSApp.terminate(nil)
+            if offline {
+                if proc.isRunning {proc.terminate()}
+                exit(1)
+            }
+            DispatchQueue.global(qos:.userInitiated).async {
+                self.stopRelayContainer()
+                if self.proc.isRunning {self.proc.terminate()}
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
         }
     }
     func windowShouldClose(_ sender:NSWindow)->Bool {closeSession();return false}
-    func applicationWillTerminate(_ note:Notification){releasePipe()}
+    func applicationWillTerminate(_ note:Notification){
+        releasePipe()
+        stopRelayContainer()
+    }
 }
