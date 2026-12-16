@@ -2,6 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 docker=/usr/local/bin/docker
+if [ ! -x "$docker" ]; then
+    for candidate in /opt/homebrew/bin/docker /Applications/Docker.app/Contents/Resources/bin/docker; do
+        if [ -x "$candidate" ]; then docker=$candidate; break; fi
+    done
+fi
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 [ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null)" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
 server=$("$docker" --context desktop-linux version --format '{{.Server.Version}}' 2>/dev/null) || fail '请先启动 Docker Desktop'

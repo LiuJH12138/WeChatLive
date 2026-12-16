@@ -1,4 +1,4 @@
 interface:
   display_name: "微信实时视窗"
-  short_description: "在 Mac 上查看微信、直接输入、上传或导出文件，按明确授权发送"
-  default_prompt: "使用 $wechat-live 核对微信实时视窗的连接和模式，只查看当前已打开的会话，不切换、不输入、不发送。"
+  short_description: "原生交互体验的 Mac 独立微信视窗，支持双向剪贴板、贴图、上传与导出附件"
+  default_prompt: "使用 $wechat-live 查看当前已打开的微信会话并概括可见内容，不切换会话、不输入、不发送。"

@@ -19,10 +19,10 @@ FROM desktop AS sdk
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     mv /etc/apt/apt.conf.d/docker-clean /tmp/docker-clean && \
     sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && apt-get -o Acquire::Retries=3 update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=12 install -y --no-install-recommends gcc libc6-dev libx11-dev libxext-dev libxtst-dev libjpeg62-turbo-dev
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=12 install -y --no-install-recommends gcc libc6-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libjpeg62-turbo-dev
 FROM sdk AS compile
 COPY transport.c /build/transport.c
-RUN gcc -O3 -Wall -Wextra -Werror /build/transport.c -o /build/wxpipe -lX11 -lXext -lXtst -ljpeg
+RUN gcc -O3 -Wall -Wextra -Werror /build/transport.c -o /build/wxpipe -lX11 -lXext -lXtst -lXfixes -ljpeg
 FROM scratch AS bridge
 COPY --from=compile /build/wxpipe /wxpipe
 FROM desktop AS client
@@ -30,8 +30,8 @@ RUN --mount=type=bind,source=wechat.deb,target=/tmp/wechat.deb \
     echo 'd5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  /tmp/wechat.deb' | sha256sum -c - && \
     dpkg -i /tmp/wechat.deb && test -x /opt/wechat/wechat
 FROM client
-COPY --from=compile /build/wxpipe /usr/local/bin/wxpipe-4.4.1
-RUN ln -s wxpipe-4.4.1 /usr/local/bin/wxpipe
+COPY --from=compile /build/wxpipe /usr/local/bin/wxpipe-5.0
+RUN ln -s wxpipe-5.0 /usr/local/bin/wxpipe
 COPY --chmod=0755 launch.sh /usr/local/bin/launch
 ENV DISPLAY=:78 HOME=/home/wechat XDG_RUNTIME_DIR=/tmp/wx-runtime LIBGL_ALWAYS_SOFTWARE=1
 USER 1101:1101

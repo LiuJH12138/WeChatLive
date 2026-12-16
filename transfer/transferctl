@@ -3,6 +3,11 @@ set -eu
 cd "$(dirname "$0")"
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 docker=/usr/local/bin/docker
+if [ ! -x "$docker" ]; then
+    for candidate in /opt/homebrew/bin/docker /Applications/Docker.app/Contents/Resources/bin/docker; do
+        if [ -x "$candidate" ]; then docker=$candidate; break; fi
+    done
+fi
 name=wxwindowkit-transfer-temp
 app=WXTransfer.app
 fail(){ printf '%s\n' "$1" >&2; exit 1; }
@@ -32,7 +37,7 @@ if [ "$mode" = stop ]; then
     exit
 fi
 [ -x ../wxlive ] || fail "请保留仓库根目录的 wxlive 和 transfer 子目录。"
-[ -x /usr/local/bin/qrencode ] || fail "请先安装 qrencode，详见 transfer/README.md。"
+[ -x /usr/local/bin/qrencode ] || [ -x /opt/homebrew/bin/qrencode ] || fail "请先安装 qrencode，详见 transfer/README.md。"
 [ -x "$app/Contents/MacOS/WXTransfer" ] || fail "请先运行 ./build-mac.sh。"
 [ "$(../wxlive status)" = running ] || fail "微信容器未在运行。"
 if engine container inspect "$name" >/dev/null 2>&1; then fail '已有迁移实例，不重复启动。'; fi

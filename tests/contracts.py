@@ -129,7 +129,7 @@ exit 1
                     self.assertEqual(p.returncode, 1, (mode, cmd))
                     self.assertIn("请先启动 Docker Desktop", p.stderr)
                     self.assertNotIn("build-linux.sh", p.stderr)
-                for smode in ("view", "interactive", "personal"):
+                for smode in ("open", "view", "readonly", "interactive", "personal"):
                     p = run("wxlive", "stream", smode, mode=mode)
                     self.assertEqual(p.returncode, 69, (mode, smode))
                     self.assertEqual(p.stdout, "")
@@ -189,11 +189,11 @@ exit 1
                 self.assertIn("本机 Docker Desktop", p.stderr)
 
     def test_bridge_path_alignment(self):
-        self.assertIn("bridge=/usr/local/bin/wxpipe-4.4.1\n", (ROOT / "wxlive").read_text())
-        self.assertIn("dest=/usr/local/bin/wxpipe-4.4.1\n", (ROOT / "upgrade-bridge.sh").read_text())
+        self.assertIn("bridge=/usr/local/bin/wxpipe-5.0\n", (ROOT / "wxlive").read_text())
+        self.assertIn("dest=/usr/local/bin/wxpipe-5.0\n", (ROOT / "upgrade-bridge.sh").read_text())
         dockerfile = (ROOT / "linux/Dockerfile").read_text()
-        self.assertIn("/usr/local/bin/wxpipe-4.4.1", dockerfile)
-        self.assertIn("ln -s wxpipe-4.4.1 /usr/local/bin/wxpipe", dockerfile)
+        self.assertIn("/usr/local/bin/wxpipe-5.0", dockerfile)
+        self.assertIn("ln -s wxpipe-5.0 /usr/local/bin/wxpipe", dockerfile)
 
     def test_local_batch(self):
         # Only replace the Docker transport. Exercise the real reader, byte
@@ -241,6 +241,8 @@ exec /usr/bin/python3 -I -B -c "$8"
             self.assertEqual(call("files","--query","月报")["total"],1)
         with self.subTest("exact filename"):
             self.assertEqual(call("files","--exact","日报.CSV")["total"],1)
+        with self.subTest("multi-extension filter"):
+            self.assertEqual(call("files","--ext","csv,txt")["total"],6)
         with self.subTest("interrupted batch and unstarted files"):
             keys = [r["id"] for r in call("files", "--ext", "bin", "--limit", "101")["files"]]
             self.assertEqual(len(keys), 101)

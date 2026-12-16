@@ -4,10 +4,15 @@
 set -eu
 cd "$(dirname "$0")"
 docker=/usr/local/bin/docker
+if [ ! -x "$docker" ]; then
+    for candidate in /opt/homebrew/bin/docker /Applications/Docker.app/Contents/Resources/bin/docker; do
+        if [ -x "$candidate" ]; then docker=$candidate; break; fi
+    done
+fi
 engine() { "$docker" --context desktop-linux "$@"; }
 fail() { echo "$1" >&2; exit 1; }
 name=wxwindowkit-live-4
-dest=/usr/local/bin/wxpipe-4.4.1
+dest=/usr/local/bin/wxpipe-5.0
 [ "$("$docker" context inspect desktop-linux --format '{{(index .Endpoints "docker").Host}}' 2>/dev/null)" = "unix://$HOME/.docker/run/docker.sock" ] || fail '仅支持本机 Docker Desktop'
 server=$(engine version --format '{{.Server.Version}}' 2>/dev/null) || fail '请先启动 Docker Desktop'
 [ -n "${server#"${server%%[![:space:]]*}"}" ] && [ "$server" != '<no value>' ] || fail '请先启动 Docker Desktop'

@@ -18,6 +18,11 @@ sys.path.insert(0, str(HERE))
 from reader import safe_name
 
 DOCKER = ["/usr/local/bin/docker", "--context", "desktop-linux"]
+if not os.access(DOCKER[0], os.X_OK):
+    for _cand in ("/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker"):
+        if os.access(_cand, os.X_OK):
+            DOCKER[0] = _cand
+            break
 READER = (HERE / "reader.py").read_text(encoding="utf-8")
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 STALE = "文件已变化或传输中断，未保存，请刷新后重试。"
@@ -276,7 +281,7 @@ def main():
     pattern = listing.add_mutually_exclusive_group()
     pattern.add_argument("--exact", help="完整文件名（含扩展名）")
     pattern.add_argument("--query", default="", help="文件名包含的文字")
-    listing.add_argument("--ext", default="", help="扩展名，如 xlsx")
+    listing.add_argument("--ext", default="", help="扩展名，如 xlsx 或 xlsx,csv")
     listing.add_argument("--limit", default=20, type=int)
     listing.add_argument("--offset", default=0, type=int)
     listing.add_argument("--count", action="store_true", help="仅统计数量")

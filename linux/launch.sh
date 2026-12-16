@@ -12,7 +12,7 @@ fi
 export XAUTHORITY="$HOME/.Xauthority"
 touch "$XAUTHORITY"
 xauth add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-Xvfb "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -screen 0 1120x736x24 -dpi 96 -noreset >/dev/null 2>&1 &
+Xvfb "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -screen 0 "${WXLIVE_GEOMETRY:-1280x840}x24" -dpi 96 -noreset >/dev/null 2>&1 &
 xvfb=$!
 n=0
 until xdpyinfo >/dev/null 2>&1; do

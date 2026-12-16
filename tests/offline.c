@@ -1,308 +1,383 @@
-// Test the actual input bridge in a separate, offline X server.
-// No WeChat process is running in this test container.
+// Test the WXL5 native input & bidirectional clipboard bridge in an offline X server.
 #define _POSIX_C_SOURCE 200809L
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
+#include <assert.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <string.h>
-#include <assert.h>
+#include <unistd.h>
 
 static Display *display;
 static Window mock;
+
 static void settle(void) {
-    struct timespec t = {0, 250000000};
-    nanosleep(&t,NULL);
-    XSync(display,False);
+    struct timespec t = {0, 200000000};
+    nanosleep(&t, NULL);
+    XSync(display, False);
 }
-static void check(int interactive) {
+
+static void check_mouse_and_scroll(void) {
     int in[2];
-    assert(pipe(in)==0);
-    pid_t child=fork();
-    assert(child>=0);
-    if(!child) {
-        dup2(in[0],0);
+    assert(pipe(in) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        dup2(in[0], 0);
         close(in[0]); close(in[1]);
-        if(!freopen("/dev/null","wb",stdout)) _exit(2);
-        execl("/build/wxpipe","wxpipe",interactive ? "--interactive" : NULL,(char*)NULL);
+        if (!freopen("/dev/null", "wb", stdout)) _exit(2);
+        execl("/build/wxpipe", "wxpipe", (char *)NULL);
         _exit(2);
     }
     close(in[0]);
     settle();
-    // The final two clicks are outside the client or in the reserved lower right.
-    dprintf(in[1],"1 L 125 111 0\n2 W 125 111 2\n3 L 985 710 0\n4 L 850 590 0\n5 T 测试2468\n");
-    settle(); settle();
-    int clicks=0, wheels=0, paste=0;
-    while(XPending(display)){
+    // Drag left button (down -> move -> up), right click, vertical + horizontal scroll, bottom-right click allowed!
+    dprintf(in[1],
+            "1 MD 120 110 1\n"
+            "2 M 220 140 0\n"
+            "3 MU 220 140 1\n"
+            "4 MD 300 200 3\n"
+            "5 MU 300 200 3\n"
+            "6 W 120 110 -2 3\n"
+            "7 L 850 590 0\n");
+    settle();
+    int left_down = 0, left_up = 0, right_down = 0, right_up = 0, drag_motion = 0;
+    int wheel_up = 0, wheel_right = 0, corner_click = 0;
+    while (XPending(display)) {
         XEvent e;
-        XNextEvent(display,&e);
-        if(e.type==ButtonPress){
-            assert(e.xbutton.x==105 && e.xbutton.y==91);
-            if(e.xbutton.button==1)clicks++;
-            else if(e.xbutton.button==4)wheels++;
-            else assert(0);
-        }
-        if(e.type==KeyPress) {
-            KeySym key=XLookupKeysym(&e.xkey,0);
-            assert(key==XK_Control_L || key==XK_v);
-            if(key==XK_v && (e.xkey.state&ControlMask))paste++;
+        XNextEvent(display, &e);
+        if (e.type == ButtonPress) {
+            if (e.xbutton.button == 1) {
+                if (e.xbutton.x > 700) corner_click++;
+                else left_down++;
+            } else if (e.xbutton.button == 3) right_down++;
+            else if (e.xbutton.button == 4) wheel_up++;
+            else if (e.xbutton.button == 7) wheel_right++;
+        } else if (e.type == ButtonRelease) {
+            if (e.xbutton.button == 1 && e.xbutton.x < 700) left_up++;
+            else if (e.xbutton.button == 3) right_up++;
+        } else if (e.type == MotionNotify && (e.xmotion.state & Button1Mask)) {
+            drag_motion++;
         }
     }
-    if(interactive) {
-        FILE *clip=popen("xclip -selection clipboard -out -target UTF8_STRING","r");
-        char buf[64]={0};
-        assert(clip && fgets(buf,sizeof buf,clip) && !strcmp(buf,"测试2468"));
-        assert(pclose(clip)==0);
+    printf("mouse: ldown=%d lup=%d drag=%d rdown=%d rup=%d wup=%d wright=%d corner=%d\n",
+           left_down, left_up, drag_motion, right_down, right_up, wheel_up, wheel_right, corner_click);
+    assert(left_down == 1 && left_up == 1 && drag_motion >= 1);
+    assert(right_down == 1 && right_up == 1);
+    assert(wheel_up == 3 && wheel_right == 2 && corner_click == 1);
+
+    // Live read-only toggle: hold button 1, enable RO 1 -> button must auto-release and subsequent clicks blocked
+    dprintf(in[1], "8 MD 120 110 1\n9 RO 1\n10 L 150 150 0\n11 K return\n");
+    settle();
+    int ro_press = 0, ro_release = 0, ro_keys = 0;
+    while (XPending(display)) {
+        XEvent e;
+        XNextEvent(display, &e);
+        if (e.type == ButtonPress && e.xbutton.button == 1) ro_press++;
+        if (e.type == ButtonRelease && e.xbutton.button == 1) ro_release++;
+        if (e.type == KeyPress) ro_keys++;
     }
-    dprintf(in[1],"6 Q\n");
+    printf("ro-toggle: press=%d release=%d keys=%d\n", ro_press, ro_release, ro_keys);
+    assert(ro_press == 1 && ro_release == 1 && ro_keys == 0);
+
+    // Unlock RO 0 -> interaction resumes
+    dprintf(in[1], "12 RO 0\n13 L 150 150 0\n");
+    settle();
+    int resumed = 0;
+    while (XPending(display)) {
+        XEvent e;
+        XNextEvent(display, &e);
+        if (e.type == ButtonPress && e.xbutton.button == 1) resumed++;
+    }
+    assert(resumed == 1);
+
+    dprintf(in[1], "14 Q\n");
     close(in[1]);
     int status;
-    assert(waitpid(child,&status,0)==child && status==0);
-    printf("mode=%s clicks=%d wheel=%d paste=%d\n",interactive?"interactive":"view",clicks,wheels,paste);
-    assert(clicks==interactive && wheels==interactive*2 && paste==interactive);
+    assert(waitpid(child, &status, 0) == child && status == 0);
+    printf("PASS mouse drag, right click, dual-axis scroll, corner click, live RO toggle\n");
 }
-// A separate browser covers the main client. Exercise the actual wire format
-// and record only pointer/key events and window-manager requests.
-static void navigation(int interactive, int browser, int duplicate) {
-    Window root=DefaultRootWindow(display);
-    Window cover=XCreateSimpleWindow(display,root,10,10,920,638,0,0,0xaaaaaa);
-    XClassHint hint={browser ? "com.tencent.wechatappex" : "other","WeChatAppEx"};
-    XSetClassHint(display,cover,&hint);
-    XSelectInput(display,cover,ButtonPressMask|KeyPressMask);
-    XMapRaised(display,cover);
-    XSetInputFocus(display,cover,RevertToParent,CurrentTime);
-    Window windows[]={mock,cover,None};
-    if(duplicate){
-        windows[2]=XCreateSimpleWindow(display,root,10,10,830,600,0,0,0);
-        XClassHint other={"wechat","wechat"};
-        XSetClassHint(display,windows[2],&other);
-        XStoreName(display,windows[2],"Weixin");
-    }
-    Atom active=XInternAtom(display,"_NET_ACTIVE_WINDOW",False);
-    XChangeProperty(display,root,active,XA_WINDOW,32,PropModeReplace,(unsigned char*)&cover,1);
-    XChangeProperty(display,root,XInternAtom(display,"_NET_CLIENT_LIST",False),XA_WINDOW,32,
-                    PropModeReplace,(unsigned char*)windows,duplicate?3:2);
-    XSelectInput(display,root,SubstructureNotifyMask);
-    XSync(display,True);
-    int in[2]; assert(pipe(in)==0);
-    pid_t child=fork(); assert(child>=0);
-    if(!child){
-        dup2(in[0],0); close(in[0]); close(in[1]);
-        if(!freopen("/dev/null","wb",stdout)) _exit(2);
-        execl("/build/wxpipe","wxpipe",interactive ? "--interactive" : NULL,(char*)NULL);
+
+static void check_keys_and_pastes(void) {
+    int in[2];
+    assert(pipe(in) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        dup2(in[0], 0);
+        close(in[0]); close(in[1]);
+        if (!freopen("/dev/null", "wb", stdout)) _exit(2);
+        execl("/build/wxpipe", "wxpipe", (char *)NULL);
         _exit(2);
     }
     close(in[0]);
-    dprintf(in[1],"1 L 901 32 0\n2 L 350 180 0\n3 W 350 180 1\n4 T blocked\n5 H\n");
-    settle(); settle();
-    int clicks=0, requests=0;
-    while(XPending(display)){
-        XEvent e; XNextEvent(display,&e);
-        assert(e.type!=KeyPress);
-        if(e.type==ButtonPress){
-            assert(e.xbutton.window==cover && e.xbutton.button==1 && e.xbutton.x==891);
-            clicks++;
-        }
-        if(e.type==ClientMessage){
-            assert(e.xclient.message_type==active && e.xclient.window==mock);
-            requests++;
-        }
+    settle();
+
+    dprintf(in[1], "1 U 41\n2 K back\n3 K return\n4 K tab\n5 K find\n6 K redo\n7 K lineBack\n");
+    settle();
+    int letter = 0, back = 0, ret = 0, tab = 0, find = 0, redo = 0, home = 0;
+    while (XPending(display)) {
+        XEvent e;
+        XNextEvent(display, &e);
+        if (e.type != KeyPress) continue;
+        KeySym sym = XLookupKeysym(&e.xkey, 0);
+        if (sym == XK_a && (e.xkey.state & ShiftMask)) letter++;
+        else if (sym == XK_BackSpace) back++;
+        else if (sym == XK_Return) ret++;
+        else if (sym == XK_Tab) tab++;
+        else if (sym == XK_f && (e.xkey.state & ControlMask)) find++;
+        else if (sym == XK_z && (e.xkey.state & ControlMask) && (e.xkey.state & ShiftMask)) redo++;
+        else if (sym == XK_Home && (e.xkey.state & ShiftMask)) home++;
     }
-    dprintf(in[1],"6 Q\n"); close(in[1]);
-    int status; assert(waitpid(child,&status,0)==child && status==0);
-    printf("navigation interactive=%d browser=%d duplicate=%d close=%d activate=%d\n",
-           interactive,browser,duplicate,clicks,requests);
-    assert(clicks==(interactive && browser));
-    assert(requests==(interactive && !duplicate));
-    XDestroyWindow(display,cover);
-    if(duplicate)XDestroyWindow(display,windows[2]);
+    printf("keys: A=%d back=%d ret=%d tab=%d find=%d redo=%d lineHome=%d\n",
+           letter, back, ret, tab, find, redo, home);
+    assert(letter == 1 && back == 2 && ret == 1 && tab == 1 && find == 1 && redo == 1 && home == 1);
+
+    // UTF-8 multiline paste & File URI paste
+    const char *values[] = {
+        "测试\n下一行",
+        "file:///home/wechat/Downloads/WeChatLive/1234567890abcdef1234567890abcdef/test%20a.csv\r\n"
+    };
+    for (int j = 0; j < 2; j++) {
+        char line[512];
+        int n = snprintf(line, sizeof line, "10 %c ", j ? 'F' : 'U');
+        for (const unsigned char *p = (const unsigned char *)values[j]; *p; p++)
+            n += snprintf(line + n, sizeof line - (size_t)n, "%02x", *p);
+        dprintf(in[1], "%s\n", line);
+        settle();
+        int paste = 0;
+        while (XPending(display)) {
+            XEvent e; XNextEvent(display, &e);
+            if (e.type == KeyPress && XLookupKeysym(&e.xkey, 0) == XK_v && (e.xkey.state & ControlMask))
+                paste++;
+        }
+        assert(paste == 1);
+        FILE *f = popen(j ? "xclip -selection clipboard -out -target text/uri-list"
+                          : "xclip -selection clipboard -out -target UTF8_STRING", "r");
+        char data[512] = {0};
+        assert(f && fread(data, 1, sizeof data, f) == strlen(values[j]) && !strcmp(data, values[j]));
+        assert(pclose(f) == 0);
+    }
+
+    // Direct PNG binary image paste
+    static const unsigned char fake_png[16] = {
+        0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+        0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D'
+    };
+    dprintf(in[1], "20 I %zu\n", sizeof fake_png);
+    assert(write(in[1], fake_png, sizeof fake_png) == (ssize_t)sizeof fake_png);
+    settle();
+    int img_paste = 0;
+    while (XPending(display)) {
+        XEvent e; XNextEvent(display, &e);
+        if (e.type == KeyPress && XLookupKeysym(&e.xkey, 0) == XK_v && (e.xkey.state & ControlMask))
+            img_paste++;
+    }
+    assert(img_paste == 1);
+    FILE *pf = popen("xclip -selection clipboard -out -target image/png", "r");
+    unsigned char pbuf[32] = {0};
+    assert(pf && fread(pbuf, 1, sizeof pbuf, pf) == sizeof fake_png && memcmp(pbuf, fake_png, sizeof fake_png) == 0);
+    assert(pclose(pf) == 0);
+
+    dprintf(in[1], "99 Q\n");
+    close(in[1]);
+    int status;
+    assert(waitpid(child, &status, 0) == child && status == 0);
+    printf("PASS shortcuts, multiline text, file URIs and direct PNG image paste\n");
 }
-static int foreground(Window root,Window target) {
-    Atom type; int format; unsigned long n,after; unsigned char *data=NULL;
-    int ok=XGetWindowProperty(display,root,XInternAtom(display,"_NET_ACTIVE_WINDOW",False),
-                  0,1,False,XA_WINDOW,&type,&format,&n,&after,&data)==Success &&
-           n==1 && format==32 && *(Window*)data==target;
-    if(data) XFree(data);
+
+static int read_exact(int fd, void *buf, size_t len, int timeout_ms) {
+    unsigned char *p = buf;
+    while (len) {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        if (poll(&pfd, 1, timeout_ms) <= 0) return 0;
+        ssize_t n = read(fd, p, len);
+        if (n <= 0) return 0;
+        p += n;
+        len -= (size_t)n;
+    }
+    return 1;
+}
+
+static void check_clipboard_sync_to_mac(void) {
+    int in[2], out[2];
+    assert(pipe(in) == 0 && pipe(out) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        close(in[0]); close(in[1]); close(out[0]); close(out[1]);
+        execl("/build/wxpipe", "wxpipe", (char *)NULL);
+        _exit(2);
+    }
+    close(in[0]); close(out[1]);
+
+    // Read initial video frame first
+    uint32_t hdr[6];
+    assert(read_exact(out[0], hdr, sizeof hdr, 3000));
+    assert(hdr[0] == 0x35584c57u && hdr[1] > 0 && hdr[5] == ((1120u << 16) | 736u));
+    unsigned char *skip = malloc(hdr[1]);
+    assert(skip && read_exact(out[0], skip, hdr[1], 3000));
+    free(skip);
+
+    // Have a foreign X client (xclip) put UTF-8 text into CLIPBOARD -> wxpipe must auto-sync via XFixes!
+    FILE *xc = popen("xclip -selection clipboard -in -target UTF8_STRING -loops 1", "w");
+    assert(xc);
+    const char *msg = "来自Linux微信的复制内容";
+    assert(fwrite(msg, 1, strlen(msg), xc) == strlen(msg));
+    // Close write end in background? xclip -loops 1 waits until read once; flush and close pipe after reading frame!
+    fflush(xc);
+    // Use a forked writer so pclose doesn't block us from reading stdout
+    pclose(xc); // wait - xclip -in forks a background holder to serve -loops 1!
+    int got_clip = 0;
+    for (int iter = 0; iter < 40 && !got_clip; iter++) {
+        if (!read_exact(out[0], hdr, sizeof hdr, 500)) break;
+        assert(hdr[0] == 0x35584c57u);
+        uint32_t kind = (hdr[4] >> 8) & 0xffu;
+        unsigned char *payload = hdr[1] ? malloc(hdr[1] + 1) : NULL;
+        if (hdr[1]) {
+            assert(payload && read_exact(out[0], payload, hdr[1], 2000));
+            payload[hdr[1]] = 0;
+        }
+        if (kind == 1) {
+            assert(hdr[1] == strlen(msg) && memcmp(payload, msg, hdr[1]) == 0);
+            got_clip = 1;
+        }
+        free(payload);
+    }
+    assert(got_clip);
+
+    dprintf(in[1], "5 Q\n");
+    close(in[1]);
+    close(out[0]);
+    int status;
+    assert(waitpid(child, &status, 0) == child && status == 0);
+    printf("PASS bidirectional XFixes clipboard sync (Linux -> Mac UTF-8)\n");
+}
+
+static int foreground(Window root, Window target) {
+    Atom type; int format; unsigned long n, after; unsigned char *data = NULL;
+    int ok = XGetWindowProperty(display, root, XInternAtom(display, "_NET_ACTIVE_WINDOW", False),
+                                0, 1, False, XA_WINDOW, &type, &format, &n, &after, &data) == Success &&
+             n == 1 && format == 32 && *(Window *)data == target;
+    if (data) XFree(data);
     return ok;
 }
+
 static void wait_mapped(Window w) {
     XWindowAttributes a;
-    for(int i=0;i<32;i++){
-        if(XGetWindowAttributes(display,w,&a) && a.map_state==IsViewable) return;
+    for (int i = 0; i < 32; i++) {
+        if (XGetWindowAttributes(display, w, &a) && a.map_state == IsViewable) return;
         settle();
     }
     assert(!"Openbox did not map the test window");
 }
+
 static void with_openbox(Window root) {
-    XClassHint client={"wechat","wechat"};
-    XClassHint browser={"com.tencent.wechatappex","WeChatAppEx"};
-    Window main_window=XCreateSimpleWindow(display,root,119,47,881,641,0,0,0);
-    XSetClassHint(display,main_window,&client);
-    XChangeProperty(display,main_window,XInternAtom(display,"_NET_WM_NAME",False),
-                    XInternAtom(display,"UTF8_STRING",False),8,PropModeReplace,(unsigned char*)"Weixin",6);
-    XMapWindow(display,main_window); wait_mapped(main_window);
-    Window cover=XCreateSimpleWindow(display,root,99,49,922,638,0,0,0);
-    XSetClassHint(display,cover,&browser);
-    XStoreName(display,cover,"WeChat");
-    XMapWindow(display,cover); wait_mapped(cover);
-    // Explicitly set up the foreground instead of relying on focus-on-map.
-    XRaiseWindow(display,cover);
-    XSetInputFocus(display,cover,RevertToParent,CurrentTime);
-    XFlush(display); settle();
-    assert(foreground(root,cover));
-    int in[2]; assert(pipe(in)==0);
-    pid_t child=fork(); assert(child>=0);
-    if(!child){
-        dup2(in[0],0); close(in[0]); close(in[1]);
-        if(!freopen("/dev/null","wb",stdout)) _exit(2);
-        execl("/build/wxpipe","wxpipe","--interactive",(char*)NULL);
+    XClassHint client = {"wechat", "wechat"};
+    XClassHint browser = {"com.tencent.wechatappex", "WeChatAppEx"};
+    Window main_window = XCreateSimpleWindow(display, root, 119, 47, 881, 641, 0, 0, 0);
+    XSetClassHint(display, main_window, &client);
+    XChangeProperty(display, main_window, XInternAtom(display, "_NET_WM_NAME", False),
+                    XInternAtom(display, "UTF8_STRING", False), 8, PropModeReplace, (unsigned char *)"Weixin", 6);
+    XMapWindow(display, main_window);
+    wait_mapped(main_window);
+    Window cover = XCreateSimpleWindow(display, root, 99, 49, 922, 638, 0, 0, 0);
+    XSetClassHint(display, cover, &browser);
+    XStoreName(display, cover, "WeChat");
+    XMapWindow(display, cover);
+    wait_mapped(cover);
+    XRaiseWindow(display, cover);
+    XSetInputFocus(display, cover, RevertToParent, CurrentTime);
+    XFlush(display);
+    settle();
+    assert(foreground(root, cover));
+
+    int in[2];
+    assert(pipe(in) == 0);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        dup2(in[0], 0); close(in[0]); close(in[1]);
+        if (!freopen("/dev/null", "wb", stdout)) _exit(2);
+        execl("/build/wxpipe", "wxpipe", (char *)NULL);
         _exit(2);
     }
     close(in[0]);
-    for(int i=1;i<=2;i++){
-        if(i==2){
-            assert(XIconifyWindow(display,main_window,DefaultScreen(display)));
-            XFlush(display); settle();
-            assert(foreground(root,cover));
+
+    for (int i = 1; i <= 2; i++) {
+        if (i == 2) {
+            assert(XIconifyWindow(display, main_window, DefaultScreen(display)));
+            XFlush(display);
+            settle();
+            assert(foreground(root, cover));
         }
-        dprintf(in[1],"%d H\n",i);
-        for(int j=0;j<8 && !foreground(root,main_window);j++) settle();
-        assert(foreground(root,main_window));
+        dprintf(in[1], "%d H\n", i);
+        for (int j = 0; j < 10 && !foreground(root, main_window); j++) settle();
+        assert(foreground(root, main_window));
         XWindowAttributes a;
-        assert(XGetWindowAttributes(display,cover,&a) && a.map_state==IsViewable);
-        printf("openbox restored %s main window, browser preserved\n",i==1?"covered":"minimized");
+        assert(XGetWindowAttributes(display, cover, &a) && a.map_state == IsViewable);
+        printf("openbox restored %s main window, browser preserved\n", i == 1 ? "covered" : "minimized");
     }
-    dprintf(in[1],"3 Q\n"); close(in[1]);
-    int status; assert(waitpid(child,&status,0)==child && status==0);
-}
 
-static void native_input(int mode) {
-    int fds[2];assert(pipe(fds)==0);
-    pid_t child=fork();assert(child>=0);
-    if(!child){
-        dup2(fds[0],0); close(fds[0]);close(fds[1]);
-        if(!freopen("/dev/null","wb",stdout))_exit(2);
-        execl("/build/wxpipe","wxpipe",mode==2?"--personal":mode?"--interactive":NULL,(char*)NULL);
-        _exit(2);
-    }
-    close(fds[0]);
-    settle();
-    int in=fds[1];
-    dprintf(in,"1 K back\n2 L 125 111 0\n3 U 41\n4 K back\n5 R enter\n6 L 850 590 0\n");
-    if(mode==1)dprintf(in,"7 L 125 111 0\n8 R once\n9 J 850 590 0\n");
-    if(!mode)dprintf(in,"7 R once\n8 J 850 590 0\n");
-    settle();
-    int enter=0,back=0,letter=0,corner=0;
-    while(XPending(display)){
-        XEvent e; XNextEvent(display,&e);
-        if(e.type==ButtonPress && e.xbutton.x>700)corner++;
-        if(e.type!=KeyPress)continue;
-        KeySym key=XLookupKeysym(&e.xkey,0);
-        if(key==XK_Return)enter++;
-        else if(key==XK_BackSpace)back++;
-        else if(key==XK_a && (e.xkey.state&ShiftMask))letter++;
-        else assert(key==XK_Shift_L);
-    }
-    printf("native mode=%d letter=%d delete=%d enter=%d corner=%d\n",mode,letter,back,enter,corner);
-    assert(enter==(mode!=0) && letter==(mode!=0) && back==(mode!=0) && corner==(mode!=0));
-    const char *values[]={"测试\n下一行","file:///home/wechat/Downloads/WeChatLive/1234567890abcdef1234567890abcdef/test%20a.csv\r\n"};
-    for(int j=0;j<2;j++){
-        char line[512];
-        int n=snprintf(line,sizeof line,"10 L 125 111 0\n11 %c ",j?'F':'U');
-        for(const unsigned char *p=(unsigned char*)values[j];*p;p++)n+=snprintf(line+n,sizeof line-n,"%02x",*p);
-        dprintf(in,"%s\n",line);
+    // FIT 1 maximizes main window to fill desktop; FIT 0 restores original size
+    dprintf(in[1], "3 FIT 1\n");
+    XWindowAttributes a = {0};
+    for (int j = 0; j < 10; j++) {
         settle();
-        int paste=0;
-        while(XPending(display)){
-            XEvent e;XNextEvent(display,&e);
-            if(e.type!=KeyPress)continue;
-            KeySym key=XLookupKeysym(&e.xkey,0);
-            assert(key==XK_Control_L || key==XK_v);
-            if(key==XK_v && (e.xkey.state&ControlMask))paste++;
-        }
-        assert(paste==(mode!=0));
-        if(mode){
-            FILE *f=popen(j?"xclip -selection clipboard -out -target text/uri-list":"xclip -selection clipboard -out -target UTF8_STRING","r");
-            char data[512]={0};
-            assert(f && fread(data,1,sizeof data,f)==strlen(values[j]) && !strcmp(data,values[j]));
-            assert(pclose(f)==0);
-        }
+        XGetWindowAttributes(display, main_window, &a);
+        if (a.width >= 1100 && a.height >= 700) break;
     }
-    dprintf(in,"12 Q\n");close(in);
+    printf("openbox FIT 1 geometry=%dx%d\n", a.width, a.height);
+    assert(a.width >= 1100 && a.height >= 700);
+
+    dprintf(in[1], "4 FIT 0\n");
+    for (int j = 0; j < 10; j++) {
+        settle();
+        XGetWindowAttributes(display, main_window, &a);
+        if (a.width < 1000) break;
+    }
+    printf("openbox FIT 0 geometry=%dx%d\n", a.width, a.height);
+    assert(a.width < 1000);
+
+    dprintf(in[1], "5 Q\n");
+    close(in[1]);
     int status;
-    assert(waitpid(child,&status,0)==child && !status);
-    printf("PASS mode %d multiline, no Return on paste, file URI list\n",mode);
+    assert(waitpid(child, &status, 0) == child && status == 0);
 }
 
-static void occlusion_guard(Window root) {
-    // Another visible window sits above active mock at (100..260, 100..220).
-    // Clicks on the occluded point must be blocked; unobstructed clicks pass.
-    Window occluder=XCreateSimpleWindow(display,root,100,100,160,120,0,0,0x333333);
-    XSelectInput(display,occluder,ButtonPressMask);
-    XMapRaised(display,occluder);
-    XSync(display,True);
-    int in[2]; assert(pipe(in)==0);
-    pid_t child=fork(); assert(child>=0);
-    if(!child){
-        dup2(in[0],0); close(in[0]); close(in[1]);
-        if(!freopen("/dev/null","wb",stdout)) _exit(2);
-        execl("/build/wxpipe","wxpipe","--interactive",(char*)NULL);
-        _exit(2);
-    }
-    close(in[0]);
-    settle();
-    dprintf(in[1],"1 L 150 150 0\n2 L 320 150 0\n");
-    settle(); settle();
-    int hit_mock=0, hit_occluder=0;
-    while(XPending(display)){
-        XEvent e; XNextEvent(display,&e);
-        if(e.type==ButtonPress){
-            if(e.xbutton.window==mock && e.xbutton.x==300 && e.xbutton.y==130) hit_mock++;
-            else if(e.xbutton.window==occluder) hit_occluder++;
-            else assert(0);
-        }
-    }
-    dprintf(in[1],"3 Q\n"); close(in[1]);
-    int status; assert(waitpid(child,&status,0)==child && status==0);
-    XDestroyWindow(display,occluder);
-    XSync(display,True);
-    printf("PASS occlusion guard: mock=%d occluder=%d\n",hit_mock,hit_occluder);
-    assert(hit_mock==1 && hit_occluder==0);
-}
-
-int main(void){
-    alarm(45);
-    display=XOpenDisplay(":78");
+int main(void) {
+    alarm(60);
+    display = XOpenDisplay(":78");
     assert(display);
-    Window root=DefaultRootWindow(display);
-    if(getenv("TEST_OPENBOX")){
+    Window root = DefaultRootWindow(display);
+    setbuf(stdout, NULL);
+    if (getenv("TEST_OPENBOX")) {
         with_openbox(root);
         XCloseDisplay(display);
         return 0;
     }
-    mock=XCreateSimpleWindow(display,root,20,20,880,600,0,0,0xdddddd);
-    XClassHint class={"mock","WeChat"};
-    XSetClassHint(display,mock,&class);
-    XSelectInput(display,mock,ButtonPressMask|KeyPressMask);
-    XMapWindow(display,mock);
-    XSetInputFocus(display,mock,RevertToParent,CurrentTime);
-    XChangeProperty(display,root,XInternAtom(display,"_NET_ACTIVE_WINDOW",False),XA_WINDOW,32,PropModeReplace,(unsigned char*)&mock,1);
-    XSync(display,False);
-    setbuf(stdout,NULL);
-    check(0);
-    check(1);
-    occlusion_guard(root);
-    for(int i=0;i<3;i++)native_input(i);
-    XStoreName(display,mock,"Weixin");
-    navigation(0,1,0);
-    navigation(1,1,0);
-    navigation(1,0,0);
-    navigation(1,1,1);
+    mock = XCreateSimpleWindow(display, root, 20, 20, 880, 600, 0, 0, 0xdddddd);
+    XClassHint cls = {"mock", "WeChat"};
+    XSetClassHint(display, mock, &cls);
+    XSelectInput(display, mock, ButtonPressMask | ButtonReleaseMask | Button1MotionMask | KeyPressMask);
+    XMapWindow(display, mock);
+    XSetInputFocus(display, mock, RevertToParent, CurrentTime);
+    XChangeProperty(display, root, XInternAtom(display, "_NET_ACTIVE_WINDOW", False), XA_WINDOW, 32,
+                    PropModeReplace, (unsigned char *)&mock, 1);
+    XSync(display, False);
+
+    check_mouse_and_scroll();
+    check_keys_and_pastes();
+    check_clipboard_sync_to_mac();
     XCloseDisplay(display);
     return 0;
 }

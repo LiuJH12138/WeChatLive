@@ -116,7 +116,8 @@ def process(request):
     targets = dict.fromkeys(wanted)
     query = folded(request.get("query", ""))
     exact = request.get("exact", False)
-    ext = folded(request.get("ext", ""))
+    ext_raw = folded(request.get("ext", ""))
+    exts = tuple("." + part.lstrip(".") for part in ext_raw.split(",") if part.strip().lstrip("."))
     rows = []
     total = 0
     try:
@@ -129,7 +130,7 @@ def process(request):
             normalized = folded(name)
             if (normalized != query if exact else query not in normalized):
                 continue
-            if ext and not normalized.endswith("." + ext):
+            if exts and not normalized.endswith(exts):
                 continue
             total += 1
             if not wanted and not request["limit"]:
